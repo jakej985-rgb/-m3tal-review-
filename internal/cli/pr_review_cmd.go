@@ -217,7 +217,7 @@ func runPRReview(args []string) error {
 			fmt.Fprintf(os.Stderr, "⚠️ Warning: review-app/1 execution incomplete: %v\n", appErr)
 		}
 		for _, ar := range appRuns {
-			if ar.Status != "passed" || ar.ExitCode > 1 || ar.Error != "" {
+			if ar.Status != "ok" || ar.ExitCode > 1 || ar.Error != "" {
 				failedApps = append(failedApps, ar.Name)
 				appIncomplete = true
 			} else {
