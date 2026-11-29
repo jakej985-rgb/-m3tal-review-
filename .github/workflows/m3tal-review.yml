@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  checks: write
   pull-requests: write
   issues: write
 
@@ -22,19 +23,12 @@ jobs:
        contains(github.event.comment.body, '@m3tal-review'))
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.0'
-          cache: true
-
-      - name: Install m3tal-review
-        run: |
-          go build -o /usr/local/bin/m3tal-review ./cmd/m3tal-review
+      - name: Setup m3tal-review & review-app/1 binaries
+        uses: ./.github/actions/setup-m3tal-review
 
       - name: Check App credentials
         id: app_auth

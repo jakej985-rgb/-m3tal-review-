@@ -1,0 +1,55 @@
+package repair
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jakej985-rgb/m3tal-review/internal/review"
+)
+
+func TestShellUnquotedVarFixer(t *testing.T) {
+	content := "#!/bin/bash\nif [ -f $CONFIG_PATH ]; then\n  echo ok\nfi\n"
+	finding := review.Finding{
+		Rule:    "shell/bug/unquoted-var-expansion",
+		File:    "scripts/deploy.sh",
+		Line:    2,
+		Message: "Unquoted variable expansion",
+	}
+
+	fixer := FindFixerForFinding(finding)
+	if fixer == nil || fixer.Name() != "shell-unquoted-var-fixer" {
+		t.Fatalf("expected shell-unquoted-var-fixer, got %v", fixer)
+	}
+
+	prop, err := fixer.GenerateProposal(context.Background(), "", finding, []byte(content))
+	if err != nil {
+		t.Fatalf("GenerateProposal failed: %v", err)
+	}
+	if prop == nil || !strings.Contains(prop.Patch, `if [ -f "$CONFIG_PATH" ]; then`) {
+		t.Fatalf("expected quoted variable in patch, got %+v", prop)
+	}
+}
+
+func TestGHAMissingPermissionsFixer(t *testing.T) {
+	content := "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
+	finding := review.Finding{
+		Rule:    "repo/security/gha-missing-permissions",
+		File:    ".github/workflows/ci.yml",
+		Line:    1,
+		Message: "GitHub Actions workflow omits explicit top-level permissions",
+	}
+
+	fixer := FindFixerForFinding(finding)
+	if fixer == nil || fixer.Name() != "gha-missing-permissions-fixer" {
+		t.Fatalf("expected gha-missing-permissions-fixer, got %v", fixer)
+	}
+
+	prop, err := fixer.GenerateProposal(context.Background(), "", finding, []byte(content))
+	if err != nil {
+		t.Fatalf("GenerateProposal failed: %v", err)
+	}
+	if prop == nil || !strings.Contains(prop.Patch, "+permissions:\n+  contents: read") {
+		t.Fatalf("expected permissions block in patch, got %+v", prop)
+	}
+}

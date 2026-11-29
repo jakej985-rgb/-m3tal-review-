@@ -47,12 +47,18 @@ type PRReviewReport struct {
 	LowCount        int                `json:"low_count"`
 	SuggestionCount int                `json:"suggestion_count"`
 	Synthesis       *PRSynthesis       `json:"synthesis,omitempty"`
+	AppsUsed        []string           `json:"apps_used,omitempty"`
+	FailedApps      []string           `json:"failed_apps,omitempty"`
+	SemanticRan     bool               `json:"semantic_ran,omitempty"`
 }
 
 // FormatOptions configures report generation.
 type FormatOptions struct {
 	CommentOnly bool
 	RepoRoot    string
+	AppsUsed    []string
+	FailedApps  []string
+	SemanticRan bool
 }
 
 const SummaryMarkerTag = "<!-- m3tal-review:summary -->"
@@ -83,6 +89,9 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 		Grade:         grade,
 		TotalFindings: len(findings),
 		Synthesis:     synthesis,
+		AppsUsed:      opts.AppsUsed,
+		FailedApps:    opts.FailedApps,
+		SemanticRan:   opts.SemanticRan,
 	}
 
 	for _, f := range findings {
@@ -240,6 +249,20 @@ func buildSummaryMarkdown(report *PRReviewReport, synthesis *PRSynthesis, remain
 		report.TotalFindings, report.CriticalCount, report.HighCount, report.MediumCount, report.LowCount,
 		report.SuggestionCount,
 	)
+
+	if len(report.AppsUsed) > 0 || report.SemanticRan || len(report.FailedApps) > 0 {
+		var parts []string
+		if len(report.AppsUsed) > 0 {
+			parts = append(parts, "apps: `"+strings.Join(report.AppsUsed, "`, `")+"`")
+		}
+		if report.SemanticRan {
+			parts = append(parts, "Go SSA `--semantic`")
+		}
+		if len(report.FailedApps) > 0 {
+			parts = append(parts, "⚠️ failed/incomplete: `"+strings.Join(report.FailedApps, "`, `")+"`")
+		}
+		fmt.Fprintf(&b, "**Engines:** %s\n\n", strings.Join(parts, " | "))
+	}
 
 	// Executive Walkthrough & Summary
 	b.WriteString("## 🔎 Walkthrough & Impact\n\n")

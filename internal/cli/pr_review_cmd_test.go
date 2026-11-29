@@ -94,3 +94,20 @@ func TestInstallWorkflowCmd(t *testing.T) {
 		t.Errorf("expected success with --force: %v", err)
 	}
 }
+
+func TestParsePRReviewOptionsSemanticAndApps(t *testing.T) {
+	opts, err := parsePRReviewOptions([]string{"--pr=42", "--semantic", "--no-apps", "--post-gh"})
+	if err != nil {
+		t.Fatalf("parsePRReviewOptions failed: %v", err)
+	}
+	if opts.PRNumber != 42 || !opts.Semantic || !opts.NoApps || !opts.PostGH {
+		t.Fatalf("unexpected parsed options: %+v", opts)
+	}
+	opts2, err := parsePRReviewOptions([]string{"--no-semantic"})
+	if err != nil {
+		t.Fatalf("parsePRReviewOptions --no-semantic failed: %v", err)
+	}
+	if !opts2.NoSemantic {
+		t.Fatalf("expected NoSemantic=true, got %+v", opts2)
+	}
+}

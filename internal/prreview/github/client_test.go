@@ -137,3 +137,23 @@ func TestRESTClientMock(t *testing.T) {
 		t.Fatalf("SubmitReview error: %v", err)
 	}
 }
+
+func TestBuildCheckRunPayload(t *testing.T) {
+	report := &prreview.PRReviewReport{
+		SummaryMarkdown: "summary",
+		Verdict:         prreview.VerdictRequestChanges,
+		Grade:           review.GradeResult{Grade: "B", Score: 80},
+		TotalFindings:   1,
+		InlineComments: []prreview.InlineComment{
+			{Path: "main.go", Line: 12, Severity: "high", Rule: "go/bug/nil-deref"},
+		},
+	}
+	payload := buildCheckRunPayload("deadbeef", report)
+	if payload["name"] != "m3tal-review" || payload["conclusion"] != "failure" {
+		t.Fatalf("unexpected check run payload: %+v", payload)
+	}
+	out, ok := payload["output"].(map[string]any)
+	if !ok || out["annotations"] == nil {
+		t.Fatalf("expected annotations in check run output: %+v", payload["output"])
+	}
+}

@@ -10,6 +10,7 @@ import (
 var (
 	rePipeShell  = regexp.MustCompile(`\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(sh|bash|zsh|dash)\b`)
 	reUnquotedRM = regexp.MustCompile(`\brm\s+-[^\n]*r[^\n]*\s+\$[A-Za-z_][A-Za-z0-9_]*`)
+	reEvalVar    = regexp.MustCompile(`\beval\b[^#\n]*\$[A-Za-z_{]`)
 	reWriteAll   = regexp.MustCompile(`^\s*permissions\s*:\s*write-all\s*$`)
 	reUses       = regexp.MustCompile(`^\s*(?:-\s*)?uses\s*:\s*([^@\s]+)@([^\s#]+)`)
 	reSHA40      = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
@@ -20,6 +21,7 @@ func Rules() []protocol.RuleInfo {
 	return []protocol.RuleInfo{
 		{ID: "shell/security/pipe-to-shell", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Summary: "Piping remote curl/wget output directly into a shell"},
 		{ID: "shell/security/unquoted-rm-var", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Summary: "Unquoted variable in rm -rf command"},
+		{ID: "shell/security/eval-var", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Summary: "eval invoked with dynamic variable interpolation"},
 		{ID: "shell/security/actions-write-all", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Summary: "GitHub Actions workflow uses permissions: write-all"},
 		{ID: "shell/security/actions-unpinned-uses", Category: protocol.CategorySecurity, Severity: protocol.SeverityMedium, Summary: "GitHub Actions uses tag/branch instead of a 40-char commit SHA"},
 	}
@@ -69,6 +71,13 @@ func Analyze(filePath string, lines []string, allowed func(int) bool, isWorkflow
 				Rule: "shell/security/unquoted-rm-var", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Confidence: protocol.ConfidenceHigh,
 				File: filePath, Line: lineNum, Message: "Unquoted variable in rm -rf command",
 				Evidence: trimmed, Remediation: "Quote the variable (\"$VAR\") and guard against empty values (\"${VAR:?}\").",
+			})
+		}
+		if reEvalVar.MatchString(raw) {
+			out = append(out, protocol.Finding{
+				Rule: "shell/security/eval-var", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Confidence: protocol.ConfidenceHigh,
+				File: filePath, Line: lineNum, Message: "eval with variable interpolation enables command injection",
+				Evidence: trimmed, Remediation: "Use arrays and direct command execution instead of eval.",
 			})
 		}
 	}

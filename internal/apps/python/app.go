@@ -33,6 +33,7 @@ var catalog = func() []protocol.RuleInfo {
 	all = append(all, bug.Rules()...)
 	all = append(all, security.Rules()...)
 	all = append(all, slop.Rules()...)
+	all = append(all, ruffRules()...)
 	return all
 }()
 
@@ -75,6 +76,7 @@ func (App) Run(in protocol.Input) protocol.Output {
 		findings = append(findings, bug.Analyze(f.Path, lines, allowed)...)
 		findings = append(findings, security.Analyze(f.Path, lines, allowed)...)
 		findings = append(findings, slop.Analyze(f.Path, lines, allowed)...)
+		findings = append(findings, analyzeWithRuff(f.Path, f.Content, allowed)...)
 	}
 
 	return protocol.Output{
