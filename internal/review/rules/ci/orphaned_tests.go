@@ -72,8 +72,7 @@ func (r OrphanedTestsRule) CheckContext(ctx context.Context, diff string) []rule
 					continue
 				}
 
-				if r.RepositoryRoot != "" {
-					dirPath := filepath.Join(r.RepositoryRoot, testDir)
+				if dirPath, ok := resolveContainedDir(r.RepositoryRoot, testDir); ok {
 					if entries, err := os.ReadDir(dirPath); err == nil {
 						hasOtherTests := false
 						prefixPattern := strings.TrimSuffix(pattern, "*.py")
@@ -110,4 +109,20 @@ func (r OrphanedTestsRule) CheckContext(ctx context.Context, diff string) []rule
 	}
 
 	return findings
+}
+
+func resolveContainedDir(repoRoot, subDir string) (string, bool) {
+	if repoRoot == "" || subDir == "" || filepath.IsAbs(subDir) {
+		return "", false
+	}
+	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", false
+	}
+	target := filepath.Join(absRoot, filepath.Clean(subDir))
+	rel, err := filepath.Rel(absRoot, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return target, true
 }
