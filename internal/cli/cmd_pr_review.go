@@ -212,9 +212,12 @@ func runPRReview(args []string) error {
 		}
 	}
 
+	revOpts := reviewOptions{Base: baseRef, NoApps: opts.NoApps}
+	appsEnabled := !opts.NoApps && shouldRunApps(repositoryRoot, revOpts)
+
 	var remoteFileContents map[string][]byte
 	remoteDownloadIncomplete := false
-	if usedRemoteDiff {
+	if usedRemoteDiff && (appsEnabled || fixRequested) {
 		headRef := ""
 		if prMeta != nil {
 			headRef = prMeta.HeadSHA
@@ -223,14 +226,15 @@ func runPRReview(args []string) error {
 			}
 		}
 		remoteFileContents, remoteDownloadIncomplete = fetchRemotePRFileContents(ctx, ghClient, owner, repo, headRef, changedFiles, changedStatuses)
+		revOpts.FileContents = remoteFileContents
 	}
 
 	// Run review-app/1 language & repo apps using matching local or PR-head file contents.
 	var appFindings []review.Finding
 	var appsUsed, failedApps []string
-	appIncomplete := remoteDownloadIncomplete
-	revOpts := reviewOptions{Base: baseRef, NoApps: opts.NoApps, FileContents: remoteFileContents}
-	if !opts.NoApps && shouldRunApps(repositoryRoot, revOpts) {
+	appIncomplete := false
+	if appsEnabled {
+		appIncomplete = remoteDownloadIncomplete
 		if usedRemoteDiff && remoteDownloadIncomplete && len(remoteFileContents) == 0 {
 			appIncomplete = true
 		} else {
