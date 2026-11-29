@@ -9,6 +9,7 @@
     "rust/bug/unwrap-in-prod",
     "rust/security/unsafe-without-safety",
     "rust/security/insecure-tls",
-    "rust/slop/broad-allow-lint"
+    "rust/slop/broad-allow-lint",
+    "rust/bug/clippy-diagnostic"
   ]
 }

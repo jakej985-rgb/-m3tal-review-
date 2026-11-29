@@ -50,7 +50,51 @@ func (App) Describe() protocol.DescribeResult {
 		Extensions:   m.Extensions,
 		FilePatterns: m.FilePatterns,
 		Inputs:       m.Inputs,
+		Capabilities: []string{protocol.CapabilityFix},
 		Rules:        catalog,
+	}
+}
+
+// Fix generates deterministic patches for repo/security/gha-missing-permissions.
+func (App) Fix(in protocol.FixInput) protocol.FixOutput {
+	m := loadManifest()
+	filesByPath := make(map[string]string, len(in.Files))
+	for _, f := range in.Files {
+		filesByPath[f.Path] = f.Content
+	}
+	var patches []protocol.Patch
+	for _, f := range in.Findings {
+		if f.Rule != "repo/security/gha-missing-permissions" {
+			continue
+		}
+		content, ok := filesByPath[f.File]
+		if !ok {
+			continue
+		}
+		lines := strings.Split(content, "\n")
+		insertLine := 1
+		for i, line := range lines {
+			if strings.HasPrefix(line, "jobs:") {
+				insertLine = i + 1
+				break
+			}
+		}
+		if insertLine > len(lines) {
+			continue
+		}
+		patches = append(patches, protocol.Patch{
+			Rule:        f.Rule,
+			File:        f.File,
+			StartLine:   insertLine,
+			EndLine:     insertLine,
+			Replacement: "permissions:\n  contents: read\n\n" + lines[insertLine-1],
+			Summary:     "Declare least-privilege top-level workflow permissions",
+		})
+	}
+	return protocol.FixOutput{
+		Protocol: protocol.Version,
+		App:      protocol.AppInfo{Name: m.Name, Version: m.Version},
+		Patches:  patches,
 	}
 }
 

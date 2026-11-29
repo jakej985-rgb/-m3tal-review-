@@ -9,6 +9,7 @@ import (
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/shell/bug"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/shell/security"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/shell/slop"
+	"github.com/jakej985-rgb/m3tal-review/internal/repair"
 	"github.com/jakej985-rgb/m3tal-review/protocol"
 )
 
@@ -50,7 +51,49 @@ func (App) Describe() protocol.DescribeResult {
 		Extensions:   m.Extensions,
 		FilePatterns: m.FilePatterns,
 		Inputs:       m.Inputs,
+		Capabilities: []string{protocol.CapabilityFix},
 		Rules:        catalog,
+	}
+}
+
+// Fix generates deterministic patches for shell/bug/unquoted-var-expansion and shell/security/unquoted-rm-var.
+func (App) Fix(in protocol.FixInput) protocol.FixOutput {
+	m := loadManifest()
+	filesByPath := make(map[string]string, len(in.Files))
+	for _, f := range in.Files {
+		filesByPath[f.Path] = f.Content
+	}
+	var patches []protocol.Patch
+	for _, f := range in.Findings {
+		if f.Rule != "shell/bug/unquoted-var-expansion" && f.Rule != "shell/security/unquoted-rm-var" {
+			continue
+		}
+		content, ok := filesByPath[f.File]
+		if !ok || f.Line <= 0 {
+			continue
+		}
+		lines := strings.Split(content, "\n")
+		if f.Line > len(lines) {
+			continue
+		}
+		orig := lines[f.Line-1]
+		updated := repair.QuoteUnquotedShellVars(orig)
+		if updated == orig {
+			continue
+		}
+		patches = append(patches, protocol.Patch{
+			Rule:        f.Rule,
+			File:        f.File,
+			StartLine:   f.Line,
+			EndLine:     f.Line,
+			Replacement: updated,
+			Summary:     "Double-quote shell variable expansion",
+		})
+	}
+	return protocol.FixOutput{
+		Protocol: protocol.Version,
+		App:      protocol.AppInfo{Name: m.Name, Version: m.Version},
+		Patches:  patches,
 	}
 }
 

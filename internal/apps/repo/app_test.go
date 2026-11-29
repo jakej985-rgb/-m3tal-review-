@@ -69,3 +69,31 @@ jobs:
 		t.Fatalf("expected 0 findings on clean workflow, got %+v", out.Findings)
 	}
 }
+
+func TestDockerAndK8sRules(t *testing.T) {
+	dockerfile := "FROM alpine:latest\nADD https://example.com/app.tar.gz /tmp/\nUSER root\n"
+	k8s := "apiVersion: v1\nkind: Pod\nspec:\n  hostNetwork: true\n"
+	out := (App{}).Run(protocol.Input{
+		Protocol: protocol.Version,
+		Files: []protocol.File{
+			{Path: "Dockerfile", Status: "modified", Content: dockerfile},
+			{Path: "k8s/pod.yaml", Status: "modified", Content: k8s},
+		},
+	})
+	want := map[string]bool{
+		"repo/security/docker-latest-tag": false,
+		"repo/security/docker-remote-add": false,
+		"repo/security/docker-root-user":  false,
+		"repo/security/k8s-privileged":    false,
+	}
+	for _, f := range out.Findings {
+		if _, ok := want[f.Rule]; ok {
+			want[f.Rule] = true
+		}
+	}
+	for rule, seen := range want {
+		if !seen {
+			t.Errorf("expected finding for %s, got %+v", rule, out.Findings)
+		}
+	}
+}

@@ -39,6 +39,11 @@
       "name": "review-jvm",
       "extensions": [".java", ".kt", ".kts"],
       "optional": true
+    },
+    {
+      "name": "review-dart",
+      "extensions": [".dart"],
+      "optional": true
     }
   ]
 }
