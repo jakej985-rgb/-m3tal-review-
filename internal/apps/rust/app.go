@@ -80,13 +80,19 @@ func (App) Run(in protocol.Input) protocol.Output {
 		findings = append(findings, security.Analyze(f.Path, lines, allowed, isTest)...)
 		findings = append(findings, slop.Analyze(f.Path, lines, allowed)...)
 	}
-	findings = append(findings, analyzeWithClippy(in.Run.Root, allowedByFile)...)
+	var diagnostics []protocol.Diagnostic
+	clippyFindings, clippyDiag := analyzeWithClippy(in.Run.Root, in.Config, in.Files, allowedByFile)
+	findings = append(findings, clippyFindings...)
+	if clippyDiag != nil {
+		diagnostics = append(diagnostics, *clippyDiag)
+	}
 
 	return protocol.Output{
-		Protocol:   protocol.Version,
-		App:        protocol.AppInfo{Name: m.Name, Version: m.Version},
-		Findings:   findings,
-		Unanalyzed: unanalyzed,
+		Protocol:    protocol.Version,
+		App:         protocol.AppInfo{Name: m.Name, Version: m.Version},
+		Findings:    findings,
+		Unanalyzed:  unanalyzed,
+		Diagnostics: diagnostics,
 		Stats: protocol.Stats{
 			Files:      len(in.Files),
 			Rules:      len(catalog),

@@ -8,10 +8,13 @@ import (
 )
 
 var (
-	reIconButton    = regexp.MustCompile(`\bIconButton\s*\(`)
-	reTooltipOrSem  = regexp.MustCompile(`\b(?:tooltip|semanticLabel)\s*:`)
-	rePrintCall     = regexp.MustCompile(`\bprint\s*\(`)
-	reRedundantBool = regexp.MustCompile(`[!=]=\s*(?:true|false)\b`)
+	reIconButton           = regexp.MustCompile(`\bIconButton\s*\(`)
+	reTooltipOrSem         = regexp.MustCompile(`\b(?:tooltip|semanticLabel)\s*:`)
+	rePrintCall            = regexp.MustCompile(`\bprint\s*\(`)
+	reNonNullableBoolDecl  = regexp.MustCompile(`\bbool\s+([A-Za-z_][A-Za-z0-9_]*)\b`)
+	reNullableBoolDecl     = regexp.MustCompile(`\bbool\?\s+([A-Za-z_][A-Za-z0-9_]*)\b`)
+	reIdentBoolCompare     = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*[!=]=\s*(?:true|false)\b`)
+	reKnownNonNullBoolExpr = regexp.MustCompile(`(?:\b[A-Za-z_][A-Za-z0-9_]*|\))\.(?:isEmpty|isNotEmpty|contains|startsWith|endsWith|any|every)\b(?:\([^)]*\))?\s*[!=]=\s*(?:true|false)\b`)
 )
 
 // Rules returns all Dart/Flutter slop detector metadata.
@@ -23,8 +26,38 @@ func Rules() []protocol.RuleInfo {
 	}
 }
 
+func isKnownNonNullableBoolCompare(raw string, nonNullBools, nullableBools map[string]bool) bool {
+	if reKnownNonNullBoolExpr.MatchString(raw) {
+		return true
+	}
+	for _, m := range reIdentBoolCompare.FindAllStringSubmatch(raw, -1) {
+		if len(m) == 2 {
+			ident := m[1]
+			if nonNullBools[ident] && !nullableBools[ident] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Analyze runs Dart/Flutter slop detectors.
 func Analyze(filePath string, lines []string, allowed func(int) bool, isTest bool) []protocol.Finding {
+	nonNullBools := make(map[string]bool)
+	nullableBools := make(map[string]bool)
+	for _, raw := range lines {
+		for _, m := range reNonNullableBoolDecl.FindAllStringSubmatch(raw, -1) {
+			if len(m) == 2 {
+				nonNullBools[m[1]] = true
+			}
+		}
+		for _, m := range reNullableBoolDecl.FindAllStringSubmatch(raw, -1) {
+			if len(m) == 2 {
+				nullableBools[m[1]] = true
+			}
+		}
+	}
+
 	var out []protocol.Finding
 	for i, raw := range lines {
 		lineNum := i + 1
@@ -56,7 +89,7 @@ func Analyze(filePath string, lines []string, allowed func(int) bool, isTest boo
 				Evidence: trimmed, Remediation: "Use a structured logger or debugPrint() guarded by kDebugMode.",
 			})
 		}
-		if reRedundantBool.MatchString(raw) {
+		if isKnownNonNullableBoolCompare(raw, nonNullBools, nullableBools) {
 			out = append(out, protocol.Finding{
 				Rule: "dart/slop/redundant-bool-compare", Category: protocol.CategorySlop, Severity: protocol.SeverityLow, Confidence: protocol.ConfidenceHigh,
 				File: filePath, Line: lineNum, Message: "Redundant boolean literal comparison",

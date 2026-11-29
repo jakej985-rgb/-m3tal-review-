@@ -47,6 +47,7 @@ type reviewOptions struct {
 	NoApps           bool
 	AppPaths         []string
 	AppTimeout       time.Duration
+	FileContents     map[string][]byte
 	// seen records which flags were explicitly passed, so user config
 	// defaults only fill in flags the user did not set.
 	seen map[string]bool

@@ -432,6 +432,12 @@ func extractSuggestionFromPatch(patch string, targetLine int) string {
 
 // FormatFixProposalsComment synthesizes deterministic repair patches for all auto-fixable findings.
 func FormatFixProposalsComment(findings []review.Finding, repoRoot string) string {
+	return FormatFixProposalsCommentWithContents(findings, repoRoot, nil)
+}
+
+// FormatFixProposalsCommentWithContents synthesizes deterministic repair patches using explicit
+// PR-head fileContents when provided (preventing wrong-revision checkout reads on remote diffs).
+func FormatFixProposalsCommentWithContents(findings []review.Finding, repoRoot string, fileContents map[string][]byte) string {
 	var b strings.Builder
 	b.WriteString("### 🔧 Deterministic Repair Proposals (`@m3tal-review fix`)\n\n")
 
@@ -449,11 +455,15 @@ func FormatFixProposalsComment(findings []review.Finding, repoRoot string) strin
 		seen[key] = true
 
 		var content []byte
-		if repoRoot != "" && f.File != "" && !filepath.IsAbs(f.File) && !strings.HasPrefix(filepath.Clean(f.File), "..") {
-			content, _ = os.ReadFile(filepath.Join(repoRoot, f.File))
-		}
-		if len(content) == 0 && f.Snippet != "" {
-			content = []byte(f.Snippet)
+		if fileContents != nil {
+			content = fileContents[f.File]
+		} else {
+			if repoRoot != "" && f.File != "" && !filepath.IsAbs(f.File) && !strings.HasPrefix(filepath.Clean(f.File), "..") {
+				content, _ = os.ReadFile(filepath.Join(repoRoot, f.File))
+			}
+			if len(content) == 0 && f.Snippet != "" {
+				content = []byte(f.Snippet)
+			}
 		}
 		if len(content) == 0 {
 			continue

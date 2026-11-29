@@ -43,7 +43,11 @@ func runAppsForReview(repoRoot string, options reviewOptions, diff string, stage
 		}
 		var content string
 		if status != "deleted" {
-			if useWorktree {
+			if options.FileContents != nil {
+				if data, ok := options.FileContents[rel]; ok {
+					content = string(data)
+				}
+			} else if useWorktree {
 				data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(rel)))
 				if err == nil {
 					content = string(data)

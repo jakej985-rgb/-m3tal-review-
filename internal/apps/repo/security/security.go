@@ -14,7 +14,7 @@ var (
 	rePlaceholder   = regexp.MustCompile(`^(?i:changeme|example|placeholder|your[_-]|xxx+|\*+|<[^>]+>|\$\{[^}]+\}|""|'')$`)
 	rePublicCIDR    = regexp.MustCompile(`["']0\.0\.0\.0/0["']`)
 	reGHAScriptInj  = regexp.MustCompile(`\$\{\{\s*(?:github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label)|comment\.body|review\.body|head_commit\.(?:message|author\.(?:name|email))|commits\[[0-9]+\]\.(?:message|author\.(?:name|email))|discussion\.(?:title|body)|workflow_run\.head_branch)|github\.head_ref|inputs\.[A-Za-z0-9_]+)\s*\}\}`)
-	reDockerFrom    = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--platform=\S+\s+)?([^\s]+)(?:\s+AS\s+\S+)?`)
+	reDockerFrom    = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--platform=\S+\s+)?([^\s]+)(?:\s+AS\s+([^\s#]+))?`)
 	reDockerRoot    = regexp.MustCompile(`(?i)^\s*USER\s+(?:root|0)\s*$`)
 	reDockerAddURL  = regexp.MustCompile(`(?i)^\s*ADD\s+https?://`)
 	reK8sPrivileged = regexp.MustCompile(`^\s*(?:privileged|hostNetwork)\s*:\s*true\b`)
@@ -99,11 +99,11 @@ func isK8sManifest(filePath string, lines []string) bool {
 	return false
 }
 
-func analyzeDockerLine(filePath, raw, trimmed string, lineNum int) []protocol.Finding {
+func analyzeDockerLine(filePath, raw, trimmed string, lineNum int, stages map[string]bool) []protocol.Finding {
 	var out []protocol.Finding
-	if m := reDockerFrom.FindStringSubmatch(raw); len(m) == 2 {
+	if m := reDockerFrom.FindStringSubmatch(raw); len(m) >= 2 {
 		img := m[1]
-		if !strings.EqualFold(img, "scratch") && !strings.Contains(img, "@sha256:") {
+		if !strings.EqualFold(img, "scratch") && !stages[strings.ToLower(img)] && !strings.Contains(img, "@sha256:") {
 			if strings.HasSuffix(strings.ToLower(img), ":latest") || !strings.Contains(img, ":") {
 				out = append(out, protocol.Finding{
 					Rule: "repo/security/docker-latest-tag", Category: protocol.CategorySecurity, Severity: protocol.SeverityMedium, Confidence: protocol.ConfidenceHigh,
@@ -144,6 +144,7 @@ func Analyze(filePath string, lines []string, allowed func(int) bool) []protocol
 	inRunBlock := false
 	runIndent := 0
 	firstContentLine := 0
+	dockerStages := make(map[string]bool)
 
 	for i, raw := range lines {
 		lineNum := i + 1
@@ -156,11 +157,21 @@ func Analyze(filePath string, lines []string, allowed func(int) bool) []protocol
 			out = append(out, analyzeWorkflowLine(filePath, raw, trimmed, lineNum, allowed, &hasPermissions, &inRunBlock, &runIndent)...)
 		}
 
+		var dockerFindings []protocol.Finding
+		if isDocker && allowed(lineNum) && trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+			dockerFindings = analyzeDockerLine(filePath, raw, trimmed, lineNum, dockerStages)
+		}
+		if isDocker {
+			if m := reDockerFrom.FindStringSubmatch(raw); len(m) >= 3 && m[2] != "" {
+				dockerStages[strings.ToLower(m[2])] = true
+			}
+		}
+
 		if !allowed(lineNum) || trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 		if isDocker {
-			out = append(out, analyzeDockerLine(filePath, raw, trimmed, lineNum)...)
+			out = append(out, dockerFindings...)
 		}
 		if isK8s && reK8sPrivileged.MatchString(raw) {
 			out = append(out, protocol.Finding{

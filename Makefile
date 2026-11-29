@@ -7,7 +7,7 @@ build:
 	CGO_ENABLED=0 go build $(BUILD_FLAGS) -o m3tal-review ./cmd/m3tal-review
 
 build-apps:
-	@for cmd in $(APP_CMDS); do \
+	@set -e; for cmd in $(APP_CMDS); do \
 		CGO_ENABLED=0 go build $(BUILD_FLAGS) -o $$cmd ./cmd/$$cmd; \
 	done
 
@@ -62,7 +62,7 @@ release: clean
 		go build $(BUILD_FLAGS) -o dist/m3tal-review-windows-amd64.exe ./cmd/m3tal-review
 
 release-all: release
-	@for cmd in $(APP_CMDS); do \
+	@set -e; for cmd in $(APP_CMDS); do \
 		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(BUILD_FLAGS) -o dist/$$cmd-linux-amd64 ./cmd/$$cmd; \
 		CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(BUILD_FLAGS) -o dist/$$cmd-linux-arm64 ./cmd/$$cmd; \
 		CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build $(BUILD_FLAGS) -o dist/$$cmd-darwin-amd64 ./cmd/$$cmd; \
@@ -71,6 +71,7 @@ release-all: release
 	done
 
 checksums:
+	@if ! ls dist/m3tal-review-* >/dev/null 2>&1; then $(MAKE) release; fi
 	cd dist && sha256sum m3tal-review* > checksums.txt
 
 sbom:

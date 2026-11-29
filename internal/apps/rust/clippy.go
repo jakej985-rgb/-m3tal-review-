@@ -36,29 +36,88 @@ func clippyRules() []protocol.RuleInfo {
 	}
 }
 
-// analyzeWithClippy runs cargo clippy --message-format=json when cargo and Cargo.toml exist.
-// Missing cargo or non-repo invocations degrade gracefully to nil.
-func analyzeWithClippy(repoRoot string, allowedByFile map[string]func(int) bool) []protocol.Finding {
+func clippyAllowed(cfg map[string]any) bool {
+	if cfg != nil {
+		if v, ok := cfg["allow_clippy"].(bool); ok && v {
+			return true
+		}
+	}
+	return os.Getenv("M3TAL_REVIEW_ALLOW_CLIPPY") == "1" ||
+		os.Getenv("M3TAL_REVIEW_ALLOW_UNTRUSTED_TOOLS") == "1"
+}
+
+func isolatedToolEnv(extraKeys ...string) []string {
+	allow := map[string]bool{
+		"PATH":        true,
+		"HOME":        true,
+		"TMPDIR":      true,
+		"TEMP":        true,
+		"TMP":         true,
+		"USER":        true,
+		"LANG":        true,
+		"LC_ALL":      true,
+		"TERM":        true,
+		"SYSTEMROOT":  true,
+		"USERPROFILE": true,
+	}
+	for _, k := range extraKeys {
+		allow[k] = true
+	}
+	var env []string
+	for _, entry := range os.Environ() {
+		if k, _, ok := strings.Cut(entry, "="); ok && allow[k] {
+			env = append(env, entry)
+		}
+	}
+	return env
+}
+
+func filesMatchWorkingTree(repoRoot string, files []protocol.File) bool {
+	for _, f := range files {
+		if f.Status == "deleted" {
+			continue
+		}
+		diskBytes, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(f.Path)))
+		if err != nil || string(diskBytes) != f.Content {
+			return false
+		}
+	}
+	return true
+}
+
+// analyzeWithClippy runs cargo clippy --message-format=json only when explicitly consented,
+// when cargo and Cargo.toml exist, and when input file contents match the working tree.
+func analyzeWithClippy(repoRoot string, cfg map[string]any, files []protocol.File, allowedByFile map[string]func(int) bool) ([]protocol.Finding, *protocol.Diagnostic) {
 	if repoRoot == "" || len(allowedByFile) == 0 {
-		return nil
+		return nil, nil
+	}
+	if !clippyAllowed(cfg) {
+		return nil, nil
 	}
 	if _, err := os.Stat(filepath.Join(repoRoot, "Cargo.toml")); err != nil {
-		return nil
+		return nil, nil
 	}
 	if _, err := exec.LookPath("cargo"); err != nil {
-		return nil
+		return nil, nil
+	}
+	if !filesMatchWorkingTree(repoRoot, files) {
+		return nil, &protocol.Diagnostic{
+			Level:   "info",
+			Message: "clippy skipped: input content differs from working tree",
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "cargo", "clippy", "--message-format=json", "--quiet")
 	cmd.Dir = repoRoot
+	cmd.Env = isolatedToolEnv("CARGO_HOME", "RUSTUP_HOME")
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	_ = cmd.Run()
 
 	if stdout.Len() == 0 {
-		return nil
+		return nil, nil
 	}
 	var out []protocol.Finding
 	scanner := bufio.NewScanner(&stdout)
@@ -96,5 +155,5 @@ func analyzeWithClippy(repoRoot string, allowedByFile map[string]func(int) bool)
 			})
 		}
 	}
-	return out
+	return out, nil
 }
