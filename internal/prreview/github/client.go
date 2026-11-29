@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,7 +20,9 @@ import (
 type Client interface {
 	GetPRMetadata(ctx context.Context, owner, repo string, prNumber int) (*PRMetadata, error)
 	GetPRDiff(ctx context.Context, owner, repo string, prNumber int) (string, error)
+	GetFileContent(ctx context.Context, owner, repo, path, ref string) ([]byte, error)
 	SubmitReview(ctx context.Context, owner, repo string, prNumber int, headSHA string, report *prreview.PRReviewReport) error
+	CreateCheckRun(ctx context.Context, owner, repo, headSHA string, report *prreview.PRReviewReport) error
 	FindSummaryComment(ctx context.Context, owner, repo string, prNumber int) (int64, error)
 	UpdateComment(ctx context.Context, owner, repo string, commentID int64, body string) error
 	CreateComment(ctx context.Context, owner, repo string, prNumber int, body string) error
@@ -86,9 +89,13 @@ func (c *RESTClient) doRequest(ctx context.Context, method, endpoint string, req
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	const maxGitHubResponseBytes = 10 << 20 // 10 MiB
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response body: %w", err)
+	}
+	if len(respBytes) > maxGitHubResponseBytes {
+		return nil, fmt.Errorf("github api response %s %s exceeds %d bytes", method, endpoint, maxGitHubResponseBytes)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -139,6 +146,25 @@ func (c *RESTClient) GetPRDiff(ctx context.Context, owner, repo string, prNumber
 		return "", err
 	}
 	return string(raw), nil
+}
+
+func escapeContentsPath(filePath string) string {
+	parts := strings.Split(strings.TrimPrefix(filePath, "/"), "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
+}
+
+func (c *RESTClient) GetFileContent(ctx context.Context, owner, repo, path, ref string) ([]byte, error) {
+	endpoint := fmt.Sprintf("/repos/%s/%s/contents/%s", owner, repo, escapeContentsPath(path))
+	if ref != "" {
+		endpoint += "?ref=" + url.QueryEscape(ref)
+	}
+	headers := map[string]string{
+		"Accept": "application/vnd.github.raw+json",
+	}
+	return c.doRequest(ctx, http.MethodGet, endpoint, nil, headers)
 }
 
 func (c *RESTClient) FindSummaryComment(ctx context.Context, owner, repo string, prNumber int) (int64, error) {
@@ -230,6 +256,74 @@ func (c *RESTClient) SubmitReview(ctx context.Context, owner, repo string, prNum
 	return err
 }
 
+func buildCheckRunPayload(headSHA string, report *prreview.PRReviewReport) map[string]any {
+	conclusion := "success"
+	if report.Verdict == prreview.VerdictRequestChanges || report.Incomplete {
+		conclusion = "failure"
+	} else if report.Verdict == prreview.VerdictComment && report.TotalFindings > 0 {
+		conclusion = "neutral"
+	}
+
+	type checkAnnotation struct {
+		Path            string `json:"path"`
+		StartLine       int    `json:"start_line"`
+		EndLine         int    `json:"end_line"`
+		AnnotationLevel string `json:"annotation_level"`
+		Title           string `json:"title"`
+		Message         string `json:"message"`
+	}
+	var annotations []checkAnnotation
+	for _, ic := range report.InlineComments {
+		if ic.Line <= 0 || ic.Path == "" {
+			continue
+		}
+		level := "warning"
+		switch strings.ToLower(ic.Severity) {
+		case "critical", "high":
+			level = "failure"
+		case "low", "info":
+			level = "notice"
+		}
+		annotations = append(annotations, checkAnnotation{
+			Path:            ic.Path,
+			StartLine:       ic.Line,
+			EndLine:         ic.Line,
+			AnnotationLevel: level,
+			Title:           ic.Rule,
+			Message:         fmt.Sprintf("[%s] %s", strings.ToUpper(ic.Severity), ic.Rule),
+		})
+		if len(annotations) >= 50 {
+			break
+		}
+	}
+
+	output := map[string]any{
+		"title":   fmt.Sprintf("m3tal-review: Grade %s (%d/100) — %d finding(s)", report.Grade.Grade, report.Grade.Score, report.TotalFindings),
+		"summary": report.SummaryMarkdown,
+	}
+	if len(annotations) > 0 {
+		output["annotations"] = annotations
+	}
+
+	return map[string]any{
+		"name":       "m3tal-review",
+		"head_sha":   headSHA,
+		"status":     "completed",
+		"conclusion": conclusion,
+		"output":     output,
+	}
+}
+
+func (c *RESTClient) CreateCheckRun(ctx context.Context, owner, repo, headSHA string, report *prreview.PRReviewReport) error {
+	if headSHA == "" || report == nil {
+		return nil
+	}
+	endpoint := fmt.Sprintf("/repos/%s/%s/check-runs", owner, repo)
+	payload := buildCheckRunPayload(headSHA, report)
+	_, err := c.doRequest(ctx, http.MethodPost, endpoint, payload, nil)
+	return err
+}
+
 // GHCLIClient interacts with GitHub via the installed `gh` CLI.
 type GHCLIClient struct{}
 
@@ -290,6 +384,18 @@ func (c *GHCLIClient) GetPRDiff(ctx context.Context, owner, repo string, prNumbe
 		args = append(args, "--repo", fmt.Sprintf("%s/%s", owner, repo))
 	}
 	return c.runGH(ctx, args...)
+}
+
+func (c *GHCLIClient) GetFileContent(ctx context.Context, owner, repo, path, ref string) ([]byte, error) {
+	endpoint := fmt.Sprintf("repos/%s/%s/contents/%s", owner, repo, escapeContentsPath(path))
+	if ref != "" {
+		endpoint += "?ref=" + url.QueryEscape(ref)
+	}
+	out, err := c.runGH(ctx, "api", "-H", "Accept: application/vnd.github.raw+json", endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(out), nil
 }
 
 func (c *GHCLIClient) FindSummaryComment(ctx context.Context, owner, repo string, prNumber int) (int64, error) {
@@ -387,6 +493,24 @@ func (c *GHCLIClient) SubmitReview(ctx context.Context, owner, repo string, prNu
 			}
 		}
 		return fmt.Errorf("submit review via gh api: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+func (c *GHCLIClient) CreateCheckRun(ctx context.Context, owner, repo, headSHA string, report *prreview.PRReviewReport) error {
+	if headSHA == "" || report == nil {
+		return nil
+	}
+	data, err := json.Marshal(buildCheckRunPayload(headSHA, report))
+	if err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("repos/%s/%s/check-runs", owner, repo)
+	cmd := exec.CommandContext(ctx, "gh", "api", "-X", "POST", endpoint, "--input", "-")
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("create check run via gh api: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
 	return nil
 }

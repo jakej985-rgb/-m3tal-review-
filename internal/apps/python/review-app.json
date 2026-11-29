@@ -13,6 +13,8 @@
     "py/security/unsafe-deserialization",
     "py/security/sql-fstring",
     "py/slop/redundant-bool-compare",
-    "py/slop/none-equality"
+    "py/slop/none-equality",
+    "py/bug/ruff-diagnostic",
+    "py/security/ruff-security"
   ]
 }

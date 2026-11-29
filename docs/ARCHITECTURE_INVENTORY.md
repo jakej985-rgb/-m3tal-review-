@@ -29,25 +29,22 @@ Generated from the current repository (78 Go packages across `cmd/`, `internal/`
 ## 2. Language Detection & Rule Inventory
 
 - **Current Language Detection**: Concentrated in [`internal/review/language/lang_checker.go`](file:///home/m3tal/apps/m3tal-review/internal/review/language/lang_checker.go) (extension-based + `.m3tal-review` override config) and [`internal/apps/router.go`](file:///home/m3tal/apps/m3tal-review/internal/apps/router.go) (extension + `file_patterns` claims). **Gap**: no manifest, shebang, content inspection, confidence score, or `Ambiguous`/`Unknown` classification yet.
-- **Language-Specific Frontends & Rules in `internal/review/`**:
-  - **Go**: `go_correctness.go` (18 AST checks), `framework_packs.go` (Gin/Echo/Chi/Fiber/net/http), `tls_rule.go`, `taint_rule.go`, `dns_ssrf_rule.go`, `client_timeout_rule.go`, `transport_rule.go`, `credential_file_perm_rule.go`, `internal/semantic/golang/`.
-  - **JS/TS**: `js_taint_rule.go`, `xss_rule.go`, `eval_rule.go`, `javascript_slop.go`, `internal/apps/ts/`.
-  - **Python**: `python_slop.go`, `polyglot_taint.go`, `deserialization_rule.go`, `shell_rule.go`, `sqli_rule.go`, `internal/apps/python/`.
-  - **Rust**: `rust_frontend.go`, `extra_rules.go` (`rust-unsafe`), `internal/apps/rust/`.
-  - **C/C++**: `cpp_frontend.go`, `extra_rules.go` (`unsafe-c-functions`), `shell_rule.go`, `internal/apps/cpp/`.
-  - **Java/Kotlin**: `jvm_frontend.go`, `android_signing_rule.go`, `deserialization_rule.go`, `sqli_rule.go`, `internal/apps/jvm/`.
-  - **Shell/CI**: `actions_injection_rule.go`, `gh_cli_asset_rule.go`, `ci_orphaned_tests_rule.go`, `internal/apps/shell/`.
+- **Language-Specific Frontends & Rules in `internal/review/rules/`**:
+  - **Go**: `slop/go_correctness.go` (18 AST checks), `framework_packs.go` (Gin/Echo/Chi/Fiber/net/http), `rules/security/` (`tls_rule.go`, `taint_rule.go`, `dns_ssrf_rule.go`, `client_timeout_rule.go`, `transport_rule.go`, `credential_file_perm_rule.go`), `internal/semantic/golang/`.
+  - **JS/TS**: `rules/security/` (`js_taint_rule.go`, `xss_rule.go`, `eval_rule.go`), `slop/javascript_slop.go`, `internal/apps/ts/`.
+  - **Python**: `slop/python_slop.go`, `rules/security/` (`polyglot_taint.go`, `deserialization_rule.go`, `shell_rule.go`, `sqli_rule.go`), `internal/apps/python/`.
+  - **Rust**: `rules/languages/` (`rust_frontend.go`, `patterns.go`), `internal/apps/rust/`.
+  - **C/C++**: `rules/languages/` (`cpp_frontend.go`, `patterns.go`), `rules/security/shell_rule.go`, `internal/apps/cpp/`.
+  - **Java/Kotlin**: `rules/languages/jvm_frontend.go`, `rules/flutter/android_signing_rule.go`, `rules/security/` (`deserialization_rule.go`, `sqli_rule.go`), `internal/apps/jvm/`.
+  - **Shell/CI**: `rules/ci/` (`actions_injection_rule.go`, `gh_cli_asset.go`, `orphaned_tests.go`, `patterns.go`), `internal/apps/shell/`.
 
 ---
 
-## 3. Overlapping `internal/experimental/` Packages
+## 3. Remaining `internal/experimental/` Packages
 
-Audit of `internal/experimental/` against core packages before any promotion:
-- **`experimental/policy`** vs `internal/review` policy (`--fail-on`, `.m3tal-review-policy.json`): audit & unify before promoting.
-- **`experimental/lifecycle`** vs `internal/review/history`: check for overlapping history/lifecycle tracking.
-- **`experimental/ecosystem`** vs `internal/deps`: check for overlapping manifest/dependency parsing.
-- **`experimental/iac`** vs `internal/apps/repo` & `internal/review/extra_rules.go`: consolidate IaC rules into `internal/analyzers/infrastructure/`.
-- **`experimental/arch`**, **`experimental/differential`**, **`experimental/mutation`**, **`experimental/testintel`**, **`experimental/aiassist`**: distinct capabilities; keep isolated until Phase 3/6 planner contracts are ready.
+Isolated R&D packages kept out of production paths until planner contracts are ready:
+- **`experimental/arch`**, **`experimental/differential`**, **`experimental/mutation`**, **`experimental/testintel`**.
+*(Overlapping packages `ecosystem`, `iac`, `lifecycle`, `policy`, and `aiassist` were removed.)*
 
 ---
 

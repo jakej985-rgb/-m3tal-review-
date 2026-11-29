@@ -40,6 +40,7 @@ type PRReviewReport struct {
 	InlineComments  []InlineComment    `json:"inline_comments"`
 	Verdict         ReviewVerdict      `json:"verdict"`
 	Grade           review.GradeResult `json:"grade"`
+	GateGrade       review.GradeResult `json:"gate_grade"`
 	TotalFindings   int                `json:"total_findings"`
 	CriticalCount   int                `json:"critical_count"`
 	HighCount       int                `json:"high_count"`
@@ -47,12 +48,20 @@ type PRReviewReport struct {
 	LowCount        int                `json:"low_count"`
 	SuggestionCount int                `json:"suggestion_count"`
 	Synthesis       *PRSynthesis       `json:"synthesis,omitempty"`
+	AppsUsed        []string           `json:"apps_used,omitempty"`
+	FailedApps      []string           `json:"failed_apps,omitempty"`
+	SemanticRan     bool               `json:"semantic_ran,omitempty"`
+	Incomplete      bool               `json:"incomplete,omitempty"`
 }
 
 // FormatOptions configures report generation.
 type FormatOptions struct {
 	CommentOnly bool
 	RepoRoot    string
+	AppsUsed    []string
+	FailedApps  []string
+	SemanticRan bool
+	Incomplete  bool
 }
 
 const SummaryMarkerTag = "<!-- m3tal-review:summary -->"
@@ -79,10 +88,25 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 
 	synthesis := SynthesizeChanges(fileDiffs, readFile)
 
+	var gateFindings []review.Finding
+	for _, f := range findings {
+		sev := strings.ToLower(f.Severity)
+		isSlop := strings.EqualFold(f.Category, "slop") || strings.Contains(f.Rule, "/slop/") || f.Rule == "code-slop"
+		if !isSlop && sev != "low" && sev != "info" {
+			gateFindings = append(gateFindings, f)
+		}
+	}
+	gateGrade := review.ComputeGrade(gateFindings)
+
 	report := &PRReviewReport{
 		Grade:         grade,
+		GateGrade:     gateGrade,
 		TotalFindings: len(findings),
 		Synthesis:     synthesis,
+		AppsUsed:      opts.AppsUsed,
+		FailedApps:    opts.FailedApps,
+		SemanticRan:   opts.SemanticRan,
+		Incomplete:    opts.Incomplete || len(opts.FailedApps) > 0,
 	}
 
 	for _, f := range findings {
@@ -103,7 +127,7 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 		report.Verdict = VerdictComment
 	} else if report.CriticalCount > 0 || report.HighCount > 0 {
 		report.Verdict = VerdictRequestChanges
-	} else if report.MediumCount > 0 {
+	} else if report.MediumCount > 0 || report.Incomplete {
 		report.Verdict = VerdictComment
 	} else {
 		report.Verdict = VerdictApprove
@@ -233,13 +257,29 @@ func buildSummaryMarkdown(report *PRReviewReport, synthesis *PRSynthesis, remain
 	b.WriteString("# 🛡️ m3tal-review PR Assessment\n\n")
 
 	// Key Metrics Table
-	b.WriteString("| Verdict | Quality Grade | Total Findings | Critical | High | Medium | Low/Style | Suggestions |\n")
+	b.WriteString("| Verdict | Security/Bug Gate | Overall (incl. Slop) | Critical | High | Medium | Low/Style | Suggestions |\n")
 	b.WriteString("| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
-	fmt.Fprintf(&b, "| %s **%s** | **%s** (%d/100) | %d | %d | %d | %d | %d | %d |\n\n",
-		verdictEmoji, verdictText, report.Grade.Grade, report.Grade.Score,
-		report.TotalFindings, report.CriticalCount, report.HighCount, report.MediumCount, report.LowCount,
+	fmt.Fprintf(&b, "| %s **%s** | **%s** (%d/100) | **%s** (%d/100) | %d | %d | %d | %d | %d |\n\n",
+		verdictEmoji, verdictText,
+		report.GateGrade.Grade, report.GateGrade.Score,
+		report.Grade.Grade, report.Grade.Score,
+		report.CriticalCount, report.HighCount, report.MediumCount, report.LowCount,
 		report.SuggestionCount,
 	)
+
+	if len(report.AppsUsed) > 0 || report.SemanticRan || len(report.FailedApps) > 0 {
+		var parts []string
+		if len(report.AppsUsed) > 0 {
+			parts = append(parts, "apps: `"+strings.Join(report.AppsUsed, "`, `")+"`")
+		}
+		if report.SemanticRan {
+			parts = append(parts, "Go SSA `--semantic`")
+		}
+		if len(report.FailedApps) > 0 {
+			parts = append(parts, "⚠️ failed/incomplete: `"+strings.Join(report.FailedApps, "`, `")+"`")
+		}
+		fmt.Fprintf(&b, "**Engines:** %s\n\n", strings.Join(parts, " | "))
+	}
 
 	// Executive Walkthrough & Summary
 	b.WriteString("## 🔎 Walkthrough & Impact\n\n")
@@ -388,4 +428,67 @@ func extractSuggestionFromPatch(patch string, targetLine int) string {
 	}
 
 	return ""
+}
+
+// FormatFixProposalsComment synthesizes deterministic repair patches for all auto-fixable findings.
+func FormatFixProposalsComment(findings []review.Finding, repoRoot string) string {
+	return FormatFixProposalsCommentWithContents(findings, repoRoot, nil)
+}
+
+// FormatFixProposalsCommentWithContents synthesizes deterministic repair patches using explicit
+// PR-head fileContents when provided (preventing wrong-revision checkout reads on remote diffs).
+func FormatFixProposalsCommentWithContents(findings []review.Finding, repoRoot string, fileContents map[string][]byte) string {
+	var b strings.Builder
+	b.WriteString("### 🔧 Deterministic Repair Proposals (`@m3tal-review fix`)\n\n")
+
+	count := 0
+	seen := make(map[string]bool)
+	for _, f := range findings {
+		fixer := repair.FindFixerForFinding(f)
+		if fixer == nil {
+			continue
+		}
+		key := fmt.Sprintf("%s:%d:%s", f.File, f.Line, fixer.Name())
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		var content []byte
+		if fileContents != nil {
+			content = fileContents[f.File]
+		} else {
+			if repoRoot != "" && f.File != "" && !filepath.IsAbs(f.File) && !strings.HasPrefix(filepath.Clean(f.File), "..") {
+				content, _ = os.ReadFile(filepath.Join(repoRoot, f.File))
+			}
+			if len(content) == 0 && f.Snippet != "" {
+				content = []byte(f.Snippet)
+			}
+		}
+		if len(content) == 0 {
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		prop, err := fixer.GenerateProposal(ctx, repoRoot, f, content)
+		cancel()
+		if err != nil || prop == nil || strings.TrimSpace(prop.Patch) == "" {
+			continue
+		}
+
+		count++
+		fmt.Fprintf(&b, "#### %d. `%s` — `%s:%d` (`%s`)\n\n", count, f.Rule, f.File, f.Line, fixer.Name())
+		fmt.Fprintf(&b, "```diff\n%s\n```\n\n", strings.TrimSpace(prop.Patch))
+		if count >= 15 {
+			break
+		}
+	}
+
+	if count == 0 {
+		b.WriteString("No auto-fixable findings were detected in this PR diff.\n")
+	} else {
+		fmt.Fprintf(&b, "Run `m3tal-review repair --apply` locally to apply allowlisted fixes in a verified sandbox.\n")
+	}
+	b.WriteString("\n<sub>Pure deterministic repair synthesis — no AI models invoked.</sub>")
+	return b.String()
 }

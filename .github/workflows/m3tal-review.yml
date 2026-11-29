@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  checks: write
   pull-requests: write
   issues: write
 
@@ -19,36 +20,54 @@ jobs:
       github.event_name == 'pull_request' ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
+       github.event.sender.type == 'User' &&
        contains(github.event.comment.body, '@m3tal-review'))
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.0'
-          cache: true
+      - name: Setup m3tal-review & review-app/1 binaries
+        uses: ./.github/actions/setup-m3tal-review
 
-      - name: Install m3tal-review
+      - name: Check App credentials
+        id: app_auth
+        env:
+          APP_ID: ${{ secrets.M3TAL_REVIEW_APP_ID }}
+          APP_KEY: ${{ secrets.M3TAL_REVIEW_APP_PRIVATE_KEY }}
         run: |
-          go build -o /usr/local/bin/m3tal-review ./cmd/m3tal-review
+          if [ -n "${APP_ID}" ] && [ -n "${APP_KEY}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Mint m3tal-review App token
+        id: app_token
+        if: steps.app_auth.outputs.enabled == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.M3TAL_REVIEW_APP_ID }}
+          private-key: ${{ secrets.M3TAL_REVIEW_APP_PRIVATE_KEY }}
 
       - name: Run Review or Bot Command
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" = "issue_comment" ]; then
+          if [ "${EVENT_NAME}" = "issue_comment" ]; then
             m3tal-review pr-review \
-              --pr="${{ github.event.issue.number }}" \
-              --handle-comment="${{ github.event.comment.body }}" \
+              --pr="${PR_NUMBER}" \
+              --handle-comment="${COMMENT_BODY}" \
               --post-gh
           else
             m3tal-review pr-review \
-              --base="origin/${{ github.base_ref }}" \
-              --pr="${{ github.event.pull_request.number }}" \
+              --base="origin/${BASE_REF}" \
+              --pr="${PR_NUMBER}" \
               --post-gh
           fi

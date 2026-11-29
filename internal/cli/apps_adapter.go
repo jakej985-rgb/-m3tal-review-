@@ -32,6 +32,7 @@ func runAppsForReview(repoRoot string, options reviewOptions, diff string, stage
 
 	files := make([]protocol.File, 0, len(stagedFiles))
 	useWorktree := options.Base != "" || options.Unstaged
+	missingRemoteContent := false
 	for _, rel := range stagedFiles {
 		status := statuses[rel]
 		if status == "" {
@@ -43,7 +44,14 @@ func runAppsForReview(repoRoot string, options reviewOptions, diff string, stage
 		}
 		var content string
 		if status != "deleted" {
-			if useWorktree {
+			if options.FileContents != nil {
+				data, ok := options.FileContents[rel]
+				if !ok {
+					missingRemoteContent = true
+					continue
+				}
+				content = string(data)
+			} else if useWorktree {
 				data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(rel)))
 				if err == nil {
 					content = string(data)
@@ -75,7 +83,7 @@ func runAppsForReview(repoRoot string, options reviewOptions, diff string, stage
 	}
 
 	outFindings, checks, appRuns, unanalyzed, incomplete := collectAppOutputs(rep, options.Only, options.Skip, addedByFile)
-	return outFindings, unanalyzed, checks, appRuns, rep.RoutedFiles, incomplete, nil
+	return outFindings, unanalyzed, checks, appRuns, rep.RoutedFiles, incomplete || missingRemoteContent, nil
 }
 
 func collectAppOutputs(rep apps.RunReport, only, skip []string, addedByFile map[string][]int) ([]review.Finding, []review.CheckResult, []review.AppRun, []string, bool) {

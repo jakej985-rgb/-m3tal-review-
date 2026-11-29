@@ -9,6 +9,12 @@ import (
 	"github.com/jakej985-rgb/m3tal-review/internal/review/fsutil"
 )
 
+type fsOps = fsutil.Ops
+
+func defaultFSOps() fsutil.Ops {
+	return fsutil.Default()
+}
+
 // WriteReport writes a review report atomically to the specified path.
 //
 // Durability & Atomicity Design:

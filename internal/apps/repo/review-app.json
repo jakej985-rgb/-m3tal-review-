@@ -2,14 +2,21 @@
   "name": "review-repo",
   "version": "0.1.0",
   "protocol": "review-app/1",
-  "extensions": [".env", ".tf", ".tfvars"],
-  "file_patterns": [".env*", "package.json", "requirements.txt"],
+  "extensions": [".env", ".tf", ".tfvars", ".yml", ".yaml"],
+  "file_patterns": [".env*", "package.json", "requirements.txt", ".github/workflows/*.yml", ".github/workflows/*.yaml", "Dockerfile", "Dockerfile.*"],
   "inputs": ["content"],
   "description": "Standalone repository-level review app written in Go with bug, security, and slop submodules",
   "rules": [
     "repo/bug/unpinned-dependency",
+    "repo/bug/gha-secrets-in-if",
     "repo/security/hardcoded-secret",
     "repo/security/env-secret-committed",
-    "repo/security/iac-public-cidr"
+    "repo/security/iac-public-cidr",
+    "repo/security/gha-script-injection",
+    "repo/security/gha-missing-permissions",
+    "repo/security/docker-latest-tag",
+    "repo/security/docker-root-user",
+    "repo/security/docker-remote-add",
+    "repo/security/k8s-privileged"
   ]
 }

@@ -33,6 +33,7 @@ var catalog = func() []protocol.RuleInfo {
 	all = append(all, bug.Rules()...)
 	all = append(all, security.Rules()...)
 	all = append(all, slop.Rules()...)
+	all = append(all, clippyRules()...)
 	return all
 }()
 
@@ -58,6 +59,7 @@ func (App) Run(in protocol.Input) protocol.Output {
 	m := loadManifest()
 	var findings []protocol.Finding
 	var unanalyzed []protocol.UnanalyzedFile
+	allowedByFile := make(map[string]func(int) bool, len(in.Files))
 
 	for _, f := range in.Files {
 		if f.Status == "deleted" {
@@ -71,18 +73,26 @@ func (App) Run(in protocol.Input) protocol.Output {
 		allowed := func(line int) bool {
 			return addedSet == nil || addedSet[line]
 		}
+		allowedByFile[f.Path] = allowed
 		lines := strings.Split(f.Content, "\n")
 		isTest := strings.HasSuffix(f.Path, "_test.rs") || strings.HasPrefix(f.Path, "tests/")
 		findings = append(findings, bug.Analyze(f.Path, lines, allowed, isTest)...)
 		findings = append(findings, security.Analyze(f.Path, lines, allowed, isTest)...)
 		findings = append(findings, slop.Analyze(f.Path, lines, allowed)...)
 	}
+	var diagnostics []protocol.Diagnostic
+	clippyFindings, clippyDiag := analyzeWithClippy(in.Run.Root, in.Config, in.Files, allowedByFile)
+	findings = append(findings, clippyFindings...)
+	if clippyDiag != nil {
+		diagnostics = append(diagnostics, *clippyDiag)
+	}
 
 	return protocol.Output{
-		Protocol:   protocol.Version,
-		App:        protocol.AppInfo{Name: m.Name, Version: m.Version},
-		Findings:   findings,
-		Unanalyzed: unanalyzed,
+		Protocol:    protocol.Version,
+		App:         protocol.AppInfo{Name: m.Name, Version: m.Version},
+		Findings:    findings,
+		Unanalyzed:  unanalyzed,
+		Diagnostics: diagnostics,
 		Stats: protocol.Stats{
 			Files:      len(in.Files),
 			Rules:      len(catalog),

@@ -17,6 +17,7 @@ import (
 	"github.com/jakej985-rgb/m3tal-review/internal/git"
 	"github.com/jakej985-rgb/m3tal-review/internal/review"
 	"github.com/jakej985-rgb/m3tal-review/internal/review/language"
+	"github.com/jakej985-rgb/m3tal-review/internal/vulnscan"
 )
 
 type auditOptions struct {
@@ -400,7 +401,7 @@ func runAuditCommand(commandArgs []string) error {
 		progress.Stage(2, 4, "Scanning dependencies and vulnerability databases")
 	}
 	if options.VulnScan {
-		vulnFindings, err := runVulnScan(repositoryRoot)
+		vulnFindings, err := vulnscan.Run(repositoryRoot)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: vulnerability scan failed: %s\n", displayText(err.Error()))
 		} else if vulnFindings != nil {

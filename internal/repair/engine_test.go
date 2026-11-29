@@ -393,7 +393,7 @@ func TestScopeRulesToDirUsesScoperAndCopies(t *testing.T) {
 // unexported embedded state; scoping must retarget them via ScopeToSandbox
 // rather than silently failing reflection (audit finding R11).
 func TestScopeRulesToDirExtraRules(t *testing.T) {
-	rules := review.ExtraRules("/real/repo")
+	rules := review.HeuristicRules("/real/repo")
 	if len(rules) == 0 {
 		t.Fatal("ExtraRules returned no rules")
 	}
