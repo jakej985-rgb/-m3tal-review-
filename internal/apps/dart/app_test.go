@@ -43,3 +43,33 @@ Future<void> submit(BuildContext context) async {
 		}
 	}
 }
+
+func TestDartNullableBoolNotFlagged(t *testing.T) {
+	code := `void check(bool? enabled, bool strict) {
+  if (enabled == true) {
+    return;
+  }
+  if (strict == true) {
+    return;
+  }
+}
+`
+	out := (App{}).Run(protocol.Input{
+		Protocol: protocol.Version,
+		Files: []protocol.File{{
+			Path:    "lib/check.dart",
+			Status:  "modified",
+			Content: code,
+		}},
+	})
+
+	var boolLines []int
+	for _, f := range out.Findings {
+		if f.Rule == "dart/slop/redundant-bool-compare" {
+			boolLines = append(boolLines, f.Line)
+		}
+	}
+	if len(boolLines) != 1 || boolLines[0] != 5 {
+		t.Fatalf("expected redundant-bool-compare only on non-nullable bool line 5, got lines %v", boolLines)
+	}
+}

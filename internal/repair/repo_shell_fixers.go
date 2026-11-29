@@ -68,11 +68,41 @@ func shellVarTokenLen(s string) int {
 		return 0
 	}
 	if s[1] == '{' {
-		end := strings.IndexByte(s[2:], '}')
-		if end <= 0 {
-			return 0
+		depth := 1
+		inSingle, inDouble, escaped := false, false, false
+		for j := 2; j < len(s); j++ {
+			ch := s[j]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if !inSingle && ch == '\\' {
+				escaped = true
+				continue
+			}
+			if !inDouble && ch == '\'' {
+				inSingle = !inSingle
+				continue
+			}
+			if !inSingle && ch == '"' {
+				inDouble = !inDouble
+				continue
+			}
+			if !inSingle {
+				if ch == '{' {
+					depth++
+				} else if ch == '}' {
+					depth--
+					if depth == 0 {
+						if j == 2 {
+							return 0
+						}
+						return j + 1
+					}
+				}
+			}
 		}
-		return 2 + end + 1
+		return 0
 	}
 	if !isIdentStart(s[1]) {
 		return 0

@@ -70,3 +70,29 @@ func TestGHAMissingPermissionsFixer(t *testing.T) {
 		t.Fatalf("expected permissions block in patch, got %+v", prop)
 	}
 }
+
+func TestShellUnquotedVarFixerNestedAndQuoted(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "nested parameter expansion",
+			in:   "cp $SRC ${DEST:-${HOME}/out}",
+			want: `cp "$SRC" "${DEST:-${HOME}/out}"`,
+		},
+		{
+			name: "preserves double-quoted vars on same line",
+			in:   `rm -rf $DIR; echo "keeping $OTHER files"`,
+			want: `rm -rf "$DIR"; echo "keeping $OTHER files"`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := QuoteUnquotedShellVars(tc.in); got != tc.want {
+				t.Fatalf("QuoteUnquotedShellVars(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

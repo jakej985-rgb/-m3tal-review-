@@ -175,7 +175,11 @@ func runPRReview(args []string) error {
 	usedRemoteDiff := false
 	if strings.TrimSpace(diff) == "" && prNum > 0 && owner != "" && repo != "" {
 		// Fallback to fetching diff directly from GitHub API
-		if remoteDiff, err := ghClient.GetPRDiff(ctx, owner, repo, prNum); err == nil && strings.TrimSpace(remoteDiff) != "" {
+		remoteDiff, err := ghClient.GetPRDiff(ctx, owner, repo, prNum)
+		if err != nil {
+			return fmt.Errorf("fetch PR diff from GitHub: %w", err)
+		}
+		if strings.TrimSpace(remoteDiff) != "" {
 			diff = remoteDiff
 			usedRemoteDiff = true
 		}
@@ -208,25 +212,51 @@ func runPRReview(args []string) error {
 		}
 	}
 
-	// Run review-app/1 language & repo apps when local files match the diff.
+	var remoteFileContents map[string][]byte
+	if usedRemoteDiff {
+		remoteFileContents = make(map[string][]byte, len(changedFiles))
+		headRef := ""
+		if prMeta != nil {
+			headRef = prMeta.HeadSHA
+			if headRef == "" {
+				headRef = prMeta.HeadRef
+			}
+		}
+		if headRef != "" && owner != "" && repo != "" {
+			for _, p := range changedFiles {
+				if changedStatuses[p] == "D" {
+					continue
+				}
+				if data, err := ghClient.GetFileContent(ctx, owner, repo, p, headRef); err == nil {
+					remoteFileContents[p] = data
+				}
+			}
+		}
+	}
+
+	// Run review-app/1 language & repo apps using matching local or PR-head file contents.
 	var appFindings []review.Finding
 	var appsUsed, failedApps []string
 	appIncomplete := false
-	revOpts := reviewOptions{Base: baseRef, NoApps: opts.NoApps}
-	if !opts.NoApps && !usedRemoteDiff && shouldRunApps(repositoryRoot, revOpts) {
-		var appRuns []review.AppRun
-		var appErr error
-		appFindings, _, _, appRuns, _, appIncomplete, appErr = runAppsForReview(repositoryRoot, revOpts, diff, changedFiles, changedStatuses)
-		if appErr != nil {
+	revOpts := reviewOptions{Base: baseRef, NoApps: opts.NoApps, FileContents: remoteFileContents}
+	if !opts.NoApps && shouldRunApps(repositoryRoot, revOpts) {
+		if usedRemoteDiff && len(remoteFileContents) == 0 {
 			appIncomplete = true
-			fmt.Fprintf(os.Stderr, "⚠️ Warning: review-app/1 execution incomplete: %v\n", appErr)
-		}
-		for _, ar := range appRuns {
-			if ar.Status != "ok" || ar.ExitCode > 1 || ar.Error != "" {
-				failedApps = append(failedApps, ar.Name)
+		} else {
+			var appRuns []review.AppRun
+			var appErr error
+			appFindings, _, _, appRuns, _, appIncomplete, appErr = runAppsForReview(repositoryRoot, revOpts, diff, changedFiles, changedStatuses)
+			if appErr != nil {
 				appIncomplete = true
-			} else {
-				appsUsed = append(appsUsed, ar.Name)
+				fmt.Fprintf(os.Stderr, "⚠️ Warning: review-app/1 execution incomplete: %v\n", appErr)
+			}
+			for _, ar := range appRuns {
+				if ar.Status != "ok" || ar.ExitCode > 1 || ar.Error != "" {
+					failedApps = append(failedApps, ar.Name)
+					appIncomplete = true
+				} else {
+					appsUsed = append(appsUsed, ar.Name)
+				}
 			}
 		}
 	}
@@ -321,7 +351,12 @@ func runPRReview(args []string) error {
 			}
 		}
 		if fixRequested {
-			fixBody := prreview.FormatFixProposalsComment(findings, repositoryRoot)
+			var fixBody string
+			if usedRemoteDiff {
+				fixBody = prreview.FormatFixProposalsCommentWithContents(findings, "", remoteFileContents)
+			} else {
+				fixBody = prreview.FormatFixProposalsComment(findings, repositoryRoot)
+			}
 			if err := ghClient.CreateComment(ctx, owner, repo, prNum, fixBody); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠️ Warning: could not post fix comment: %v\n", err)
 			}

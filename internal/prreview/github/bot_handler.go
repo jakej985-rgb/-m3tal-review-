@@ -82,11 +82,9 @@ func FormatIgnoreResponse(ruleID string) string {
 // m3tal-review:ignore %s <reason>
 `+"```"+`
 
-**Option 2 — Repo-wide rule suppression in `+"`.m3tal-review.json`"+`:**
-`+"```json"+`
-{
-  "ignore_rules": ["%s"]
-}
+**Option 2 — Repo-wide rule suppression in `+"`.m3tal-review-ignore`"+`:**
+`+"```"+`
+* %s
 `+"```"+`
 
 <sub>Pure deterministic guidance — no AI models invoked.</sub>`, ruleID, ruleID, ruleID)

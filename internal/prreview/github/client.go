@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,6 +20,7 @@ import (
 type Client interface {
 	GetPRMetadata(ctx context.Context, owner, repo string, prNumber int) (*PRMetadata, error)
 	GetPRDiff(ctx context.Context, owner, repo string, prNumber int) (string, error)
+	GetFileContent(ctx context.Context, owner, repo, path, ref string) ([]byte, error)
 	SubmitReview(ctx context.Context, owner, repo string, prNumber int, headSHA string, report *prreview.PRReviewReport) error
 	CreateCheckRun(ctx context.Context, owner, repo, headSHA string, report *prreview.PRReviewReport) error
 	FindSummaryComment(ctx context.Context, owner, repo string, prNumber int) (int64, error)
@@ -88,9 +90,12 @@ func (c *RESTClient) doRequest(ctx context.Context, method, endpoint string, req
 	defer resp.Body.Close()
 
 	const maxGitHubResponseBytes = 10 << 20 // 10 MiB
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes))
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response body: %w", err)
+	}
+	if len(respBytes) > maxGitHubResponseBytes {
+		return nil, fmt.Errorf("github api response %s %s exceeds %d bytes", method, endpoint, maxGitHubResponseBytes)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -141,6 +146,25 @@ func (c *RESTClient) GetPRDiff(ctx context.Context, owner, repo string, prNumber
 		return "", err
 	}
 	return string(raw), nil
+}
+
+func escapeContentsPath(filePath string) string {
+	parts := strings.Split(strings.TrimPrefix(filePath, "/"), "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	return strings.Join(parts, "/")
+}
+
+func (c *RESTClient) GetFileContent(ctx context.Context, owner, repo, path, ref string) ([]byte, error) {
+	endpoint := fmt.Sprintf("/repos/%s/%s/contents/%s", owner, repo, escapeContentsPath(path))
+	if ref != "" {
+		endpoint += "?ref=" + url.QueryEscape(ref)
+	}
+	headers := map[string]string{
+		"Accept": "application/vnd.github.raw+json",
+	}
+	return c.doRequest(ctx, http.MethodGet, endpoint, nil, headers)
 }
 
 func (c *RESTClient) FindSummaryComment(ctx context.Context, owner, repo string, prNumber int) (int64, error) {
@@ -360,6 +384,18 @@ func (c *GHCLIClient) GetPRDiff(ctx context.Context, owner, repo string, prNumbe
 		args = append(args, "--repo", fmt.Sprintf("%s/%s", owner, repo))
 	}
 	return c.runGH(ctx, args...)
+}
+
+func (c *GHCLIClient) GetFileContent(ctx context.Context, owner, repo, path, ref string) ([]byte, error) {
+	endpoint := fmt.Sprintf("repos/%s/%s/contents/%s", owner, repo, escapeContentsPath(path))
+	if ref != "" {
+		endpoint += "?ref=" + url.QueryEscape(ref)
+	}
+	out, err := c.runGH(ctx, "api", "-H", "Accept: application/vnd.github.raw+json", endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(out), nil
 }
 
 func (c *GHCLIClient) FindSummaryComment(ctx context.Context, owner, repo string, prNumber int) (int64, error) {

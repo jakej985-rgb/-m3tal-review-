@@ -30,7 +30,7 @@ func TestParseBotCommentIgnoreAndFix(t *testing.T) {
 	if err := HandleBotComment(context.Background(), fc, "o", "r", 1, &BotCommand{Kind: CommandIgnore, Argument: "code-slop"}); err != nil {
 		t.Fatalf("HandleBotComment failed: %v", err)
 	}
-	if len(fc.comments) != 1 || !strings.Contains(fc.comments[0], `"ignore_rules": ["code-slop"]`) {
+	if len(fc.comments) != 1 || !strings.Contains(fc.comments[0], "* code-slop") {
 		t.Fatalf("expected ignore snippet in comment, got %+v", fc.comments)
 	}
 	_ = prreview.SummaryMarkerTag

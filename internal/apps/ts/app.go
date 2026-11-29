@@ -81,7 +81,7 @@ func (App) Run(in protocol.Input) protocol.Output {
 		findings = append(findings, bug.Analyze(f.Path, maskedLines, rawLines, allowed)...)
 		findings = append(findings, security.Analyze(f.Path, f.Content, maskedLines, rawLines, allowed)...)
 		findings = append(findings, slop.Analyze(f.Path, isTS, maskedLines, rawLines, allowed)...)
-		findings = append(findings, analyzeWithESLint(f.Path, f.Content, allowed)...)
+		findings = append(findings, analyzeWithESLint(in.Config, f.Path, f.Content, allowed)...)
 	}
 
 	return protocol.Output{
