@@ -30,14 +30,13 @@ func ruffRules() []protocol.RuleInfo {
 // analyzeWithRuff runs ruff over stdin content when ruff is available on PATH.
 // Missing ruff or execution failures degrade gracefully to nil.
 func analyzeWithRuff(filePath, content string, allowed func(int) bool) []protocol.Finding {
-	ruffBin, err := exec.LookPath("ruff")
-	if err != nil || ruffBin == "" {
+	if _, err := exec.LookPath("ruff"); err != nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, ruffBin, "check", "--stdin-filename", filePath, "--output-format", "json", "-")
+	cmd := exec.CommandContext(ctx, "ruff", "check", "--stdin-filename", filePath, "--output-format", "json", "-")
 	cmd.Stdin = strings.NewReader(content)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
