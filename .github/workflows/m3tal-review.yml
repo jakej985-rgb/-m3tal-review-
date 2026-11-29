@@ -36,9 +36,29 @@ jobs:
         run: |
           go build -o /usr/local/bin/m3tal-review ./cmd/m3tal-review
 
+      - name: Check App credentials
+        id: app_auth
+        env:
+          APP_ID: ${{ secrets.M3TAL_REVIEW_APP_ID }}
+          APP_KEY: ${{ secrets.M3TAL_REVIEW_APP_PRIVATE_KEY }}
+        run: |
+          if [ -n "${APP_ID}" ] && [ -n "${APP_KEY}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Mint m3tal-review App token
+        id: app_token
+        if: steps.app_auth.outputs.enabled == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.M3TAL_REVIEW_APP_ID }}
+          private-key: ${{ secrets.M3TAL_REVIEW_APP_PRIVATE_KEY }}
+
       - name: Run Review or Bot Command
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           if [ "${{ github.event_name }}" = "issue_comment" ]; then
