@@ -103,6 +103,10 @@ runs:
         (
           cd "${SOURCE_DIR}"
           for cmd in "${cmds[@]}"; do
+            if [ "${cmd}" != "m3tal-review" ] && [ ! -d "./cmd/${cmd}" ]; then
+              echo "Skipping ${cmd}: ./cmd/${cmd} not present in ${SOURCE_DIR}" >&2
+              continue
+            fi
             CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o "$RUNNER_TEMP/bin/${cmd}${exe}" "./cmd/${cmd}"
           done
         )
