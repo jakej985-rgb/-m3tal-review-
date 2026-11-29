@@ -464,6 +464,7 @@ func runAuditCommand(commandArgs []string) error {
 		Coverage:              coverage,
 		Checks:                frameworkChecks,
 		Apps:                  appRuns,
+		Incomplete:            appIncomplete,
 		MaxFiles:              options.MaxFiles,
 		MaxBytes:              options.MaxBytes,
 		IncludeIgnored:        options.IncludeIgnored,

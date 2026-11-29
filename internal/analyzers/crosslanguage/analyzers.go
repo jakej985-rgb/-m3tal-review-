@@ -2,6 +2,7 @@ package crosslanguage
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/analysis/pipeline"
 	"github.com/jakej985-rgb/m3tal-review/internal/analyzers"
@@ -87,7 +88,23 @@ func (SemanticGoAnalyzer) Analyze(ctx context.Context, req analyzers.Request) (a
 	if res == nil {
 		return analyzers.Result{AnalyzerID: "semantic-go"}, nil
 	}
-	return analyzers.Result{AnalyzerID: "semantic-go", Findings: review.ReviewFindingsFromAnalysis(res.Findings, req.Root)}, nil
+	var errs []string
+	if res.LoadError != "" {
+		errs = append(errs, "load: "+res.LoadError)
+	}
+	for _, a := range res.Analyzers {
+		if a.Status == "failed" || a.Status == "timeout" {
+			errs = append(errs, a.Name+": "+a.Status)
+		} else if a.Truncated {
+			errs = append(errs, a.Name+": truncated")
+		}
+	}
+	return analyzers.Result{
+		AnalyzerID: "semantic-go",
+		Findings:   review.ReviewFindingsFromAnalysis(res.Findings, req.Root),
+		Incomplete: len(errs) > 0,
+		Error:      strings.Join(errs, "; "),
+	}, nil
 }
 
 // RegisterAll registers all cross-language and semantic analyzers.

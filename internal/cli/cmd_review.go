@@ -307,6 +307,7 @@ func runReviewCommand(commandArgs []string) error {
 		WorkingTreeDiff:       options.Base != "",
 		Checks:                frameworkChecks,
 		Apps:                  appRuns,
+		Incomplete:            appIncomplete,
 		CheckRun:              options.CheckRun,
 		CheckRunSHA:           options.CheckRunSHA,
 		PRComment:             options.PRComment,

@@ -78,3 +78,25 @@ func TestRunMultiLangCheckHeaderOnlyRepo(t *testing.T) {
 		t.Fatalf("expected header-only repo to run lang-cpp and detect finding, got: %v", err)
 	}
 }
+
+func TestRunPipelineIncompleteMarksSavedReportFailed(t *testing.T) {
+	tmp := t.TempDir()
+	err := RunPipeline(RunnerConfig{
+		Scope:          "staged",
+		RepositoryRoot: tmp,
+		RunID:          "incomplete-test",
+		Profile:        "fast",
+		Format:         "json",
+		Incomplete:     true,
+	})
+	if err == nil {
+		t.Fatal("expected RunPipeline with Incomplete=true to fail")
+	}
+	data, readErr := os.ReadFile(filepath.Join(tmp, ".m3tal-review", "reports", "incomplete-test.json"))
+	if readErr != nil {
+		t.Fatalf("read saved report: %v", readErr)
+	}
+	if !strings.Contains(string(data), `"passed": false`) {
+		t.Fatalf("expected saved report to have passed: false, got:\n%s", string(data))
+	}
+}

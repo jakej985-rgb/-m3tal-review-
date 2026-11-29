@@ -148,7 +148,8 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 		go func(an Analyzer, tf []TargetFile) {
 			defer wg.Done()
 			id := an.Metadata().ID
-			if cache != nil {
+			useCache := cache != nil && id != "semantic-go" && id != "cross-deps"
+			if useCache {
 				if cached, hit := cache.Get(id, configKey, tf); hit {
 					mu.Lock()
 					rep.Findings = append(rep.Findings, cached...)
@@ -170,7 +171,7 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 				mu.Unlock()
 				return
 			}
-			if cache != nil && !res.Incomplete {
+			if useCache && !res.Incomplete {
 				cache.Put(id, configKey, tf, res.Findings)
 			}
 			mu.Lock()

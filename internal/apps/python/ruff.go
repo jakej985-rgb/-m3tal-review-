@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -43,13 +44,22 @@ func analyzeWithRuff(filePath, content string, allowed func(int) bool) ([]protoc
 	cmd.Stdout = &stdout
 	runErr := cmd.Run() // ruff exits non-zero when diagnostics are found
 
-	if stdout.Len() == 0 {
-		if runErr != nil {
+	if ctx.Err() != nil {
+		return nil, &protocol.Diagnostic{
+			Level:   "error",
+			Message: fmt.Sprintf("ruff timed out on %s: %v", filePath, ctx.Err()),
+		}
+	}
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(runErr, &exitErr) || exitErr.ExitCode() >= 2 || stdout.Len() == 0 {
 			return nil, &protocol.Diagnostic{
 				Level:   "error",
 				Message: fmt.Sprintf("ruff failed on %s: %v", filePath, runErr),
 			}
 		}
+	}
+	if stdout.Len() == 0 {
 		return nil, nil
 	}
 	var diags []ruffDiagnostic

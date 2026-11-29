@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -64,5 +65,35 @@ func TestProtocolAdapterIncompleteNotCached(t *testing.T) {
 	}
 	if len(rep2.Statuses) != 1 || rep2.Statuses[0].State == analyzers.StateCached {
 		t.Fatalf("incomplete result must not be cached, got %+v", rep2.Statuses)
+	}
+}
+
+func TestSemanticGoAnalyzerLoadErrorIncompleteNotCached(t *testing.T) {
+	reg := New()
+	cachePath := filepath.Join(t.TempDir(), "cache.json")
+	cache := analyzers.LoadResultCache("test", cachePath)
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("not valid go.mod\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\nfunc broken( {\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := planning.ExecutionPlan{
+		Selected: []planning.PlannedAnalyzer{
+			{Analyzer: planning.AnalyzerMetadata{ID: "semantic-go", Kind: planning.KindSemantic, Languages: []string{"Go"}}},
+		},
+	}
+	files := []analyzers.TargetFile{
+		{Path: "main.go", Language: "Go", Content: "package main\nfunc broken( {\n"},
+	}
+
+	rep := reg.RunPlan(context.Background(), plan, root, files, language.RepositoryDetection{}, nil, "test", cache)
+	if !rep.Incomplete {
+		t.Fatalf("expected semantic-go with LoadError to mark rep.Incomplete = true, got false (statuses=%+v)", rep.Statuses)
+	}
+	if len(rep.Statuses) != 1 || rep.Statuses[0].State != analyzers.StateFailed {
+		t.Fatalf("expected StateFailed for semantic-go LoadError, got %+v", rep.Statuses)
 	}
 }

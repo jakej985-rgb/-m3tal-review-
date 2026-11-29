@@ -81,12 +81,13 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 	if err != nil {
 		resolvedRoot = absRoot
 	}
+	inv.Root = resolvedRoot
 
-	err = filepath.WalkDir(absRoot, func(p string, d os.DirEntry, walkErr error) error {
+	err = filepath.WalkDir(resolvedRoot, func(p string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		rel, err := filepath.Rel(absRoot, p)
+		rel, err := filepath.Rel(resolvedRoot, p)
 		if err != nil {
 			return err
 		}
@@ -138,6 +139,15 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 				})
 				return nil
 			}
+		} else if !d.Type().IsRegular() {
+			inv.Files = append(inv.Files, FileEntry{
+				Path:     slashRel,
+				Ext:      ext,
+				Base:     base,
+				Excluded: true,
+				ExclWhy:  "non-regular file",
+			})
+			return nil
 		}
 
 		info, err := d.Info()

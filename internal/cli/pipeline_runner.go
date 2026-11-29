@@ -45,6 +45,7 @@ type RunnerConfig struct {
 	WorkingTreeDiff bool
 	Checks          []review.CheckResult
 	Apps            []review.AppRun
+	Incomplete      bool
 
 	// Review-specific integration flags
 	CheckRun    bool
@@ -249,6 +250,14 @@ func RunPipeline(cfg RunnerConfig) error {
 			report.UnanalyzedFiles = cfg.UnanalyzedFiles
 			report.Passed = false
 			report.Summary = "Review incomplete. Some staged files could not be analyzed."
+		}
+	}
+	if cfg.Incomplete {
+		report.Passed = false
+		if cfg.Scope == "working-tree" {
+			report.Summary = "Audit incomplete: one or more analysis engines failed or are missing."
+		} else {
+			report.Summary = "Review incomplete: one or more analysis engines failed or are missing."
 		}
 	}
 

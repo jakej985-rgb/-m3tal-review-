@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -81,13 +82,22 @@ func analyzeWithESLint(cfg map[string]any, filePath, content string, allowed fun
 	cmd.Stdout = &stdout
 	runErr := cmd.Run()
 
-	if stdout.Len() == 0 {
-		if runErr != nil {
+	if ctx.Err() != nil {
+		return nil, &protocol.Diagnostic{
+			Level:   "error",
+			Message: fmt.Sprintf("eslint timed out on %s: %v", filePath, ctx.Err()),
+		}
+	}
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(runErr, &exitErr) || exitErr.ExitCode() >= 2 || stdout.Len() == 0 {
 			return nil, &protocol.Diagnostic{
 				Level:   "error",
 				Message: fmt.Sprintf("eslint failed on %s: %v", filePath, runErr),
 			}
 		}
+	}
+	if stdout.Len() == 0 {
 		return nil, nil
 	}
 	var results []eslintFileResult

@@ -97,7 +97,11 @@ func runStandalone(targets []string, format string, stdout, stderr io.Writer) in
 			clean = "."
 		}
 		resolvedRoot, rootErr := filepath.EvalSymlinks(clean)
-		err := filepath.WalkDir(clean, func(p string, d os.DirEntry, err error) error {
+		walkRoot := clean
+		if rootErr == nil {
+			walkRoot = resolvedRoot
+		}
+		err := filepath.WalkDir(walkRoot, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
