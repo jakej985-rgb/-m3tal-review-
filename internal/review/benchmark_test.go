@@ -24,7 +24,7 @@ func BenchmarkParseDiffLarge(b *testing.B) {
 
 func BenchmarkExtraRulesEngine(b *testing.B) {
 	d := benchmarkDiff()
-	engine := NewEngine(ExtraRules("/tmp/nonexistent-root")...)
+	engine := NewEngine(HeuristicRules("/tmp/nonexistent-root")...)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		engine.Run(d)

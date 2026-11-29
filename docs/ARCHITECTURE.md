@@ -1,19 +1,24 @@
 # Architecture
 
 How `m3tal-review` is organized internally. For behavior guarantees and scope
-limits, see [threat-model.md](threat-model.md); for false-positive tuning see
-[history/fp-tuning.md](history/fp-tuning.md).
+limits, see [threat-model.md](threat-model.md).
 
 ## Package layout
 
 ```
 cmd/m3tal-review/main.go      # entry point; os.Exit(1) on any command error
 internal/cli/                 # command dispatch, flags, GitHub integration,
-                              # formats, hooks, scanners, config, watch
+                              # formats, hooks, config, watch
+internal/lsp/                 # Language Server Protocol daemon
+internal/dashboard/           # local HTTP review dashboard
+internal/vulnscan/            # dependency & OSV vulnerability scanner
 internal/git/                 # thin wrapper over the `git` CLI:
                               # staged/unstaged/base diffs, file lists,
                               # statuses, repository root, file contents
-internal/review/              # review engine, rules, report model, storage
+internal/review/              # review engine, report model, storage, policy
+internal/review/rulekit/      # shared rule interfaces, diff/source/masking
+internal/review/rules/        # domain/language rule packages:
+                              # ci/, flutter/, hardware/, languages/, security/
 internal/review/history/      # JSONL history: record type, append/read,
                               # retention pruning, cross-process lock
 internal/review/fsutil/       # injectable fs operations for atomic writes
@@ -21,6 +26,10 @@ internal/review/safetext/     # terminal/log control-character escaping
 internal/review/language/     # extension → language routing for analyzers
 internal/review/slop/         # per-language code-quality analyzers
 internal/review/model/        # shared finding model
+internal/analyzers/           # unified multilingual Analyzer registry & adapters
+internal/apps/                # review-app/1 out-of-process language adapters
+internal/repair/              # sandboxed deterministic patch & repair engine
+internal/prreview/            # PR review formatter & GitHub bot handler
 internal/semantic/            # engine-neutral program model (packages,
                               # functions, CFG blocks, instructions, calls,
                               # types, positions, diagnostics)
@@ -42,17 +51,17 @@ internal/experimental/        # implemented, tested subsystems that are not
 ```
 
 `internal/cli` is split by command (`cmd_audit.go`, `cmd_review.go`,
-`cmd_history.go`, `cmd_misc.go`) with the shared dispatcher in `cli.go` and
-the default rule registry owned by `internal/review/registry.go`.
+`cmd_history.go`, `cmd_diff.go`, `cmd_check.go`, `cmd_pr_review.go`,
+`cmd_repair.go`, `cmd_lsp.go`, `cmd_dashboard.go`) with the shared dispatcher
+in `cli.go`, help text in `help.go`, and the default rule registry assembled by
+`internal/review/registry.go` (`DefaultRules`) + `heuristic_rules.go` (`HeuristicRules`).
 `internal/experimental` is quarantined design work: nothing outside those
 packages imports it, and its documentation lives in `docs/experimental/`.
 
 `internal/review/history` owns the JSONL history log and does not import
 `internal/review`. The report types, report writer/reader/validator, and
 history recovery stay in `internal/review` because `attestation.go`,
-`snippet.go`, and `analysis_adapter.go` take `*Report`; see
-[history/storage-split.md](history/storage-split.md) for the concrete
-references that blocked a full split.
+`snippet.go`, and `analysis_adapter.go` take `*Report`.
 
 `internal/cli` never contains detection logic; it gathers input (a diff, a
 working-tree snapshot, or piped text), invokes `internal/review`, and renders
@@ -123,11 +132,9 @@ when findings at/above the threshold exist or the run is incomplete.
 Rules implement a common interface (`internal/review/rule.go`) returning
 `[]Finding`. They fall into a few families:
 
-- **Line/diff pattern rules** (`pattern_rule.go`, `secret_rule.go`,
-  `sqli_rule.go`, `xss_rule.go`, `traversal_rule.go`, `tls_rule.go`,
-  `crypto_rule.go`, `deserialization_rule.go`, `eval_rule.go`,
-  `permissions_rule.go`, `shell_rule.go`, `extra_rules.go`): heuristic regex
-  and masked-mode matching over added lines / full file contents.
+- **Line/diff pattern rules** (`internal/review/rulekit/pattern.go`,
+  `internal/review/rules/security/`, `internal/review/rules/ci/`): heuristic
+  regex and masked-mode matching over added lines / full file contents.
 - **AST rules**: Go files are parsed with `go/parser`/`go/ast` for the slop
   analyzer and correctness checks (`internal/review/slop/go_correctness.go`).
 - **Structural scanners**: non-Go languages use deterministic tokenizers that

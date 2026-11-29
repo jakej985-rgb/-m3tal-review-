@@ -108,7 +108,7 @@ func TestVerifyRemediation(t *testing.T) {
 	vulnerableCode := "package auth\nfunc Verify(token, expected string) bool {\n\treturn token == expected\n}\n"
 	vulnDiff := extraDiff("auth.go", vulnerableCode)
 
-	rules := ExtraRules("/tmp/nonexistent-root")
+	rules := HeuristicRules("/tmp/nonexistent-root")
 
 	// 1. Unchanged diff -> unfixed
 	resUnchanged := VerifyRemediation(context.Background(), finding, vulnDiff, vulnDiff, rules, nil)

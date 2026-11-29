@@ -107,7 +107,10 @@ func commandCheckDeps(args []string) error {
 	}
 
 	// Read repository policy if present
-	policyConfig, _ := review.ReadLicensePolicyConfig(repoRoot, true)
+	policyConfig, err := review.ReadLicensePolicyConfig(repoRoot, true)
+	if err != nil {
+		return fmt.Errorf("read license policy: %w", err)
+	}
 	licensePolicy := deps.LicensePolicy{
 		AllowUnknown: false,
 	}

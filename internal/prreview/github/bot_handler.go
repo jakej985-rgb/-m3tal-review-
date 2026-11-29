@@ -15,6 +15,8 @@ const (
 	CommandReview  BotCommandKind = "review"
 	CommandResolve BotCommandKind = "resolve"
 	CommandExplain BotCommandKind = "explain"
+	CommandIgnore  BotCommandKind = "ignore"
+	CommandFix     BotCommandKind = "fix"
 	CommandHelp    BotCommandKind = "help"
 	CommandUnknown BotCommandKind = "unknown"
 )
@@ -53,11 +55,39 @@ func ParseBotComment(commentBody string) *BotCommand {
 			arg = parts[1]
 		}
 		return &BotCommand{Kind: CommandExplain, Argument: arg}
+	case "ignore", "suppress":
+		arg := ""
+		if len(parts) > 1 {
+			arg = parts[1]
+		}
+		return &BotCommand{Kind: CommandIgnore, Argument: arg}
+	case "fix", "repair":
+		return &BotCommand{Kind: CommandFix}
 	case "help":
 		return &BotCommand{Kind: CommandHelp}
 	default:
 		return &BotCommand{Kind: CommandUnknown, Argument: parts[0]}
 	}
+}
+
+// FormatIgnoreResponse returns deterministic suppression snippets for a rule ID.
+func FormatIgnoreResponse(ruleID string) string {
+	if strings.TrimSpace(ruleID) == "" {
+		return "⚠️ Usage: `@m3tal-review ignore <rule-id>`"
+	}
+	return fmt.Sprintf(`### 🙈 Suppression Snippet for `+"`%s`"+`
+
+**Option 1 — Inline comment on the flagged line:**
+`+"```"+`
+// m3tal-review:ignore %s <reason>
+`+"```"+`
+
+**Option 2 — Repo-wide rule suppression in `+"`.m3tal-review-ignore`"+`:**
+`+"```"+`
+* %s
+`+"```"+`
+
+<sub>Pure deterministic guidance — no AI models invoked.</sub>`, ruleID, ruleID, ruleID)
 }
 
 // FormatExplainResponse returns a deterministic explanation for a given rule.
@@ -90,8 +120,10 @@ func FormatHelpResponse() string {
 You can interact with m3tal-review by mentioning **@m3tal-review** in PR comments:
 
 - **` + "`@m3tal-review review`" + `** — Re-runs the full review on the latest commit and updates the summary.
+- **` + "`@m3tal-review fix`" + `** — Synthesizes deterministic repair patches for auto-fixable findings in this PR.
 - **` + "`@m3tal-review explain <rule>`" + `** — Explains a specific rule with rationale and remediation examples.
-- **` + "`@m3tal-review resolve`" + `** — Acknowledges review status and marks threads resolved.
+- **` + "`@m3tal-review ignore <rule>`" + `** — Shows inline and config suppression snippets for a rule.
+- **` + "`@m3tal-review resolve`" + `** — Acknowledges review status in a PR comment.
 - **` + "`@m3tal-review help`" + `** — Displays this command help message.
 
 <sub>Powered by m3tal-review deterministic offline engine.</sub>`
@@ -105,11 +137,14 @@ func HandleBotComment(ctx context.Context, client Client, owner, repo string, pr
 	case CommandExplain:
 		resp := FormatExplainResponse(cmd.Argument)
 		return client.CreateComment(ctx, owner, repo, prNumber, resp)
+	case CommandIgnore:
+		resp := FormatIgnoreResponse(cmd.Argument)
+		return client.CreateComment(ctx, owner, repo, prNumber, resp)
 	case CommandResolve:
 		msg := "✅ **Findings Acknowledged:** Review threads acknowledged. Ensure any critical or high findings are addressed prior to merge."
 		return client.CreateComment(ctx, owner, repo, prNumber, msg)
-	case CommandReview:
-		// Re-review is triggered by caller running the analysis pipeline
+	case CommandReview, CommandFix:
+		// Handled by caller running the analysis / repair pipeline.
 		return nil
 	default:
 		msg := fmt.Sprintf("Unknown command `%s`. Type `@m3tal-review help` for available commands.", cmd.Argument)

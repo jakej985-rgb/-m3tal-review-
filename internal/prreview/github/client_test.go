@@ -137,3 +137,73 @@ func TestRESTClientMock(t *testing.T) {
 		t.Fatalf("SubmitReview error: %v", err)
 	}
 }
+
+func TestBuildCheckRunPayload(t *testing.T) {
+	report := &prreview.PRReviewReport{
+		SummaryMarkdown: "summary",
+		Verdict:         prreview.VerdictRequestChanges,
+		Grade:           review.GradeResult{Grade: "B", Score: 80},
+		TotalFindings:   1,
+		InlineComments: []prreview.InlineComment{
+			{Path: "main.go", Line: 12, Severity: "high", Rule: "go/bug/nil-deref"},
+		},
+	}
+	payload := buildCheckRunPayload("deadbeef", report)
+	if payload["name"] != "m3tal-review" || payload["conclusion"] != "failure" {
+		t.Fatalf("unexpected check run payload: %+v", payload)
+	}
+	out, ok := payload["output"].(map[string]any)
+	if !ok || out["annotations"] == nil {
+		t.Fatalf("expected annotations in check run output: %+v", payload["output"])
+	}
+}
+
+func TestRESTClientRejectsOversizedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		chunk := make([]byte, 1<<20)
+		for i := range chunk {
+			chunk[i] = 'a'
+		}
+		for i := 0; i < 11; i++ {
+			_, _ = w.Write(chunk)
+		}
+	}))
+	defer server.Close()
+
+	client := &RESTClient{
+		Token:      "mock-token",
+		BaseURL:    server.URL,
+		HTTPClient: server.Client(),
+	}
+	if _, err := client.GetPRDiff(context.Background(), "owner", "repo", 1); err == nil {
+		t.Fatal("expected oversized response error, got nil")
+	}
+}
+
+func TestRESTClientGetFileContent(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/owner/repo/contents/pkg/foo.go" || r.URL.Query().Get("ref") != "deadbeef" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Accept") != "application/vnd.github.raw+json" {
+			t.Errorf("unexpected Accept header: %s", r.Header.Get("Accept"))
+		}
+		_, _ = w.Write([]byte("package pkg\n"))
+	}))
+	defer server.Close()
+
+	client := &RESTClient{
+		Token:      "mock-token",
+		BaseURL:    server.URL,
+		HTTPClient: server.Client(),
+	}
+	got, err := client.GetFileContent(context.Background(), "owner", "repo", "pkg/foo.go", "deadbeef")
+	if err != nil {
+		t.Fatalf("GetFileContent failed: %v", err)
+	}
+	if string(got) != "package pkg\n" {
+		t.Fatalf("unexpected file content: %q", string(got))
+	}
+}

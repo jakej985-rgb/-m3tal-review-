@@ -58,7 +58,7 @@ API for known CVEs in `go.mod`/`package.json`/`requirements.txt`.
 
 Each ecosystem repo can tune behavior with a root `.m3tal-review-policy.json`
 (`risk_paths`, `forbidden_paths`, `require_together`, per-rule and per-path
-overrides) plus `.m3tal-review-ignore` — see [history/fp-tuning.md](history/fp-tuning.md).
+overrides) plus `.m3tal-review-ignore`.
 The policy is read from the local working tree, so it works on staged reviews
 even before the policy file itself is committed.
 

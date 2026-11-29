@@ -82,7 +82,16 @@ func (e *RepairEngine) RepairFinding(ctx context.Context, finding review.Finding
 	}
 
 	// 1. Check fixer eligibility
-	fixer := FindFixerForFinding(finding)
+	var fixer Fixer
+	for _, candidate := range e.Fixers {
+		if candidate != nil && candidate.CanFix(finding) {
+			fixer = candidate
+			break
+		}
+	}
+	if fixer == nil && len(e.Fixers) == 0 {
+		fixer = FindFixerForFinding(finding)
+	}
 	if fixer == nil {
 		result.Outcome = OutcomeNoFixer
 		entry := RepairAuditEntry{

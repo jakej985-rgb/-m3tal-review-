@@ -53,6 +53,7 @@ var hunkHeaderRe = regexp.MustCompile(`^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+
 // ParseUnifiedDiff parses unified diff output into structured FileDiff records.
 func ParseUnifiedDiff(diffText string) ([]*FileDiff, error) {
 	scanner := bufio.NewScanner(strings.NewReader(diffText))
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
 	var files []*FileDiff
 	var currentFile *FileDiff
 	var currentHunk *DiffHunk
@@ -68,10 +69,9 @@ func ParseUnifiedDiff(diffText string) ([]*FileDiff, error) {
 			currentHunk = nil
 			filePos = 0
 
-			parts := strings.Fields(line)
-			if len(parts) >= 4 {
-				currentFile.OldPath = strings.TrimPrefix(parts[2], "a/")
-				currentFile.NewPath = strings.TrimPrefix(parts[3], "b/")
+			if oldP, newP, ok := parseDiffGitPaths(line); ok {
+				currentFile.OldPath = oldP
+				currentFile.NewPath = newP
 			}
 			continue
 		}
@@ -221,4 +221,19 @@ func (f *FileDiff) FindPositionForLine(lineNum int) int {
 		}
 	}
 	return 0
+}
+
+func parseDiffGitPaths(line string) (oldPath, newPath string, ok bool) {
+	rest := strings.TrimPrefix(line, "diff --git ")
+	if rest == line || !strings.HasPrefix(rest, "a/") {
+		return "", "", false
+	}
+	rest = strings.TrimPrefix(rest, "a/")
+	idx := strings.Index(rest, " b/")
+	if idx < 0 {
+		return "", "", false
+	}
+	oldPath = rest[:idx]
+	newPath = rest[idx+3:]
+	return oldPath, newPath, true
 }

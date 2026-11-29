@@ -81,14 +81,49 @@ func DetectGoModSumDrift(mod *GoMod, sum *GoSum) []ManifestDrift {
 		return nil
 	}
 
+	reqMap := make(map[string]string, len(mod.Requires))
+	for _, req := range mod.Requires {
+		reqMap[req.Path] = req.Version
+	}
+
 	sumMap := make(map[string]bool)
+	sumVersions := make(map[string]map[string]bool)
+	seenHashes := make(map[string]string)
+	var drifts []ManifestDrift
+
 	if sum != nil {
 		for _, e := range sum.Entries {
 			sumMap[e.Path] = true
+			if sumVersions[e.Path] == nil {
+				sumVersions[e.Path] = make(map[string]bool)
+			}
+			sumVersions[e.Path][e.Version] = true
+
+			key := fmt.Sprintf("%s@%s:%v", e.Path, e.Version, e.IsGoMod)
+			if prev, exists := seenHashes[key]; exists && prev != e.Hash {
+				drifts = append(drifts, ManifestDrift{
+					Package: e.Path,
+					Kind:    DriftChecksumMismatch,
+					File:    "go.sum",
+					Line:    e.Line,
+					Message: fmt.Sprintf("Conflicting checksums in go.sum for %s@%s", e.Path, e.Version),
+				})
+			} else {
+				seenHashes[key] = e.Hash
+			}
+
+			if _, required := reqMap[e.Path]; !required && len(mod.Requires) > 0 && e.Hash == "" {
+				drifts = append(drifts, ManifestDrift{
+					Package: e.Path,
+					Kind:    DriftOrphanLock,
+					File:    "go.sum",
+					Line:    e.Line,
+					Message: fmt.Sprintf("Orphan go.sum entry %s@%s with missing hash", e.Path, e.Version),
+				})
+			}
 		}
 	}
 
-	var drifts []ManifestDrift
 	for _, req := range mod.Requires {
 		if !sumMap[req.Path] {
 			msg := fmt.Sprintf("Module %q is required in go.mod but missing in go.sum", req.Path)
@@ -98,6 +133,14 @@ func DetectGoModSumDrift(mod *GoMod, sum *GoSum) []ManifestDrift {
 				File:    "go.mod",
 				Line:    req.Line,
 				Message: msg,
+			})
+		} else if req.Version != "" && !sumVersions[req.Path][req.Version] {
+			drifts = append(drifts, ManifestDrift{
+				Package: req.Path,
+				Kind:    DriftChecksumMismatch,
+				File:    "go.mod",
+				Line:    req.Line,
+				Message: fmt.Sprintf("Module %q requires %s in go.mod but go.sum has different version(s)", req.Path, req.Version),
 			})
 		}
 	}

@@ -25,7 +25,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@f111f3307d8850f501ac008e886eec1fd1932a34 # v5.3.0
         with:
-          go-version: '1.23'
+          go-version: '1.25.0'
           cache: true
 
       - name: Verify formatting (gofmt)
@@ -51,8 +51,12 @@ jobs:
       - name: Benchmark smoke
         run: go test ./internal/review/ -run XXX -bench . -benchtime 10x
 
-      - name: Build binary
-        run: go build -v ./cmd/m3tal-review
+      - name: Build binaries
+        run: |
+          go build -v ./cmd/m3tal-review
+          for cmd in m3tal-review-cpp m3tal-review-dart m3tal-review-go m3tal-review-jvm m3tal-review-python m3tal-review-repo m3tal-review-rust m3tal-review-shell m3tal-review-ts; do
+            go build -v "./cmd/${cmd}"
+          done
 
   fixtures:
     # Fast analyzer fixture suite (testdata/fixtures). Runs separately so it
@@ -67,7 +71,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@f111f3307d8850f501ac008e886eec1fd1932a34 # v5.3.0
         with:
-          go-version: '1.23'
+          go-version: '1.25.0'
           cache: true
 
       - name: Run fixture suite

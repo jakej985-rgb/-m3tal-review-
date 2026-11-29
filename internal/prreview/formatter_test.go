@@ -1,6 +1,8 @@
 package prreview
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -204,5 +206,39 @@ func TestGeneratePRReview_LifecycleFindingsHaveNoAsyncGapSuggestion(t *testing.T
 		if strings.Contains(ic.Body, "if (!mounted) return;") || strings.Contains(ic.Body, "if (!context.mounted) return;") {
 			t.Errorf("lifecycle finding %s must not offer async-gap mounted check suggestion", ic.Rule)
 		}
+	}
+}
+
+func TestFormatFixProposalsCommentWithContents(t *testing.T) {
+	dir := t.TempDir()
+	// Put a different file on disk to prove remote mode does not read the wrong revision.
+	if err := os.WriteFile(filepath.Join(dir, "deploy.sh"), []byte("#!/bin/bash\necho WRONG_CHECKOUT\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	findings := []review.Finding{
+		{
+			Rule:    "shell/bug/unquoted-var-expansion",
+			File:    "deploy.sh",
+			Line:    2,
+			Message: "Unquoted variable expansion",
+			Snippet: "echo $OTHER_SNIPPET",
+		},
+	}
+
+	// 1. Remote PR head content provided -> patches PR head content.
+	out := FormatFixProposalsCommentWithContents(findings, dir, map[string][]byte{
+		"deploy.sh": []byte("#!/bin/bash\ncp $PR_HEAD /tmp/out\n"),
+	})
+	if !strings.Contains(out, `cp "$PR_HEAD" /tmp/out`) {
+		t.Fatalf("expected PR head content to be patched, got:\n%s", out)
+	}
+	if strings.Contains(out, "WRONG_CHECKOUT") || strings.Contains(out, "OTHER_SNIPPET") {
+		t.Fatalf("must not read checkout or snippet when fileContents map is supplied, got:\n%s", out)
+	}
+
+	// 2. Non-nil fileContents missing the file -> skips instead of reading wrong checkout.
+	skipped := FormatFixProposalsCommentWithContents(findings, dir, map[string][]byte{})
+	if !strings.Contains(skipped, "No auto-fixable findings were detected") {
+		t.Fatalf("expected no proposals when PR head content is unavailable, got:\n%s", skipped)
 	}
 }
