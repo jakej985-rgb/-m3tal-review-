@@ -26,7 +26,7 @@ func generateSyntheticDiff(numFiles, linesPerFile int) string {
 func runBenchmarkTier(b *testing.B, numFiles, linesPerFile int) {
 	b.Helper()
 	diff := generateSyntheticDiff(numFiles, linesPerFile)
-	engine := review.NewEngine(review.ExtraRules("/tmp/benchmark-nonexistent")...)
+	engine := review.NewEngine(review.HeuristicRules("/tmp/benchmark-nonexistent")...)
 
 	b.ResetTimer()
 	b.ReportAllocs()
@@ -52,7 +52,7 @@ func BenchmarkScalability_LargeRepo(b *testing.B) {
 
 func TestScalability_DeterminismAcrossRuns(t *testing.T) {
 	diff := generateSyntheticDiff(20, 30)
-	engine := review.NewEngine(review.ExtraRules("/tmp/benchmark-nonexistent")...)
+	engine := review.NewEngine(review.HeuristicRules("/tmp/benchmark-nonexistent")...)
 
 	run1 := engine.Run(diff)
 	run2 := engine.Run(diff)

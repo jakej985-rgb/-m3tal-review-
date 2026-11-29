@@ -87,7 +87,7 @@ func BenchmarkAudit(b *testing.B) {
 	}
 	for _, tier := range tiers {
 		b.Run(tier.name, func(b *testing.B) {
-			rules := review.ExtraRules(root)
+			rules := review.HeuristicRules(root)
 			for _, rule := range rules {
 				if aware, ok := rule.(review.WorkingTreeAware); ok {
 					aware.EnableWorkingTree()

@@ -87,7 +87,8 @@ func (c *RESTClient) doRequest(ctx context.Context, method, endpoint string, req
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	const maxGitHubResponseBytes = 10 << 20 // 10 MiB
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes))
 	if err != nil {
 		return nil, fmt.Errorf("read response body: %w", err)
 	}

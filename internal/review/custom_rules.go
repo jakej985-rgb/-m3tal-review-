@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/review/language"
+	"github.com/jakej985-rgb/m3tal-review/internal/review/rulekit"
 	"gopkg.in/yaml.v3"
 )
 
@@ -284,7 +285,7 @@ func ParseCustomRules(data []byte) (*CustomRulesConfig, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		// Fallback to JSON unmarshal for exact error reporting
 		if jsonErr := json.Unmarshal(data, &cfg); jsonErr != nil {
-			return nil, fmt.Errorf("failed to parse custom rules (YAML error: %v; JSON error: %v)", err, jsonErr)
+			return nil, fmt.Errorf("failed to parse custom rules (YAML error: %w; JSON error: %w)", err, jsonErr)
 		}
 	}
 
@@ -376,7 +377,7 @@ func FindCustomRulesFile(repoRoot string, explicitPath string) string {
 
 // customRule implements Rule and WorkingTreeAware with bounded execution timeout.
 type customRule struct {
-	ruleRuntime
+	rulekit.Runtime
 	def                CustomRuleDef
 	patterns           []*regexp.Regexp
 	filePattern        *regexp.Regexp
@@ -388,10 +389,10 @@ type customRule struct {
 
 func buildCustomRule(def CustomRuleDef, repoRoot string) (*customRule, error) {
 	cr := &customRule{
-		ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-		def:         def,
-		languages:   make(map[language.CodeLanguage]bool),
-		timeout:     DefaultRuleTimeout,
+		Runtime:   rulekit.Runtime{RepositoryRoot: repoRoot},
+		def:       def,
+		languages: make(map[language.CodeLanguage]bool),
+		timeout:   DefaultRuleTimeout,
 	}
 
 	if def.Timeout != "" {
@@ -506,7 +507,7 @@ func (r *customRule) checkSync(ctx context.Context, diff string) []Finding {
 	var findings []Finding
 	seen := make(map[string]bool)
 
-	for _, block := range sourceBlocks(diff, r.repositoryRoot, r.workingTree) {
+	for _, block := range sourceBlocks(diff, r.RepositoryRoot, r.WorkingTree) {
 		if err := ctx.Err(); err != nil {
 			return findings
 		}
