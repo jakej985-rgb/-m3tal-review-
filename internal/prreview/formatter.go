@@ -40,6 +40,7 @@ type PRReviewReport struct {
 	InlineComments  []InlineComment    `json:"inline_comments"`
 	Verdict         ReviewVerdict      `json:"verdict"`
 	Grade           review.GradeResult `json:"grade"`
+	GateGrade       review.GradeResult `json:"gate_grade"`
 	TotalFindings   int                `json:"total_findings"`
 	CriticalCount   int                `json:"critical_count"`
 	HighCount       int                `json:"high_count"`
@@ -87,8 +88,19 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 
 	synthesis := SynthesizeChanges(fileDiffs, readFile)
 
+	var gateFindings []review.Finding
+	for _, f := range findings {
+		sev := strings.ToLower(f.Severity)
+		isSlop := strings.EqualFold(f.Category, "slop") || strings.Contains(f.Rule, "/slop/") || f.Rule == "code-slop"
+		if !isSlop && sev != "low" && sev != "info" {
+			gateFindings = append(gateFindings, f)
+		}
+	}
+	gateGrade := review.ComputeGrade(gateFindings)
+
 	report := &PRReviewReport{
 		Grade:         grade,
+		GateGrade:     gateGrade,
 		TotalFindings: len(findings),
 		Synthesis:     synthesis,
 		AppsUsed:      opts.AppsUsed,
@@ -245,11 +257,13 @@ func buildSummaryMarkdown(report *PRReviewReport, synthesis *PRSynthesis, remain
 	b.WriteString("# 🛡️ m3tal-review PR Assessment\n\n")
 
 	// Key Metrics Table
-	b.WriteString("| Verdict | Quality Grade | Total Findings | Critical | High | Medium | Low/Style | Suggestions |\n")
+	b.WriteString("| Verdict | Security/Bug Gate | Overall (incl. Slop) | Critical | High | Medium | Low/Style | Suggestions |\n")
 	b.WriteString("| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |\n")
-	fmt.Fprintf(&b, "| %s **%s** | **%s** (%d/100) | %d | %d | %d | %d | %d | %d |\n\n",
-		verdictEmoji, verdictText, report.Grade.Grade, report.Grade.Score,
-		report.TotalFindings, report.CriticalCount, report.HighCount, report.MediumCount, report.LowCount,
+	fmt.Fprintf(&b, "| %s **%s** | **%s** (%d/100) | **%s** (%d/100) | %d | %d | %d | %d | %d |\n\n",
+		verdictEmoji, verdictText,
+		report.GateGrade.Grade, report.GateGrade.Score,
+		report.Grade.Grade, report.Grade.Score,
+		report.CriticalCount, report.HighCount, report.MediumCount, report.LowCount,
 		report.SuggestionCount,
 	)
 
@@ -414,4 +428,57 @@ func extractSuggestionFromPatch(patch string, targetLine int) string {
 	}
 
 	return ""
+}
+
+// FormatFixProposalsComment synthesizes deterministic repair patches for all auto-fixable findings.
+func FormatFixProposalsComment(findings []review.Finding, repoRoot string) string {
+	var b strings.Builder
+	b.WriteString("### 🔧 Deterministic Repair Proposals (`@m3tal-review fix`)\n\n")
+
+	count := 0
+	seen := make(map[string]bool)
+	for _, f := range findings {
+		fixer := repair.FindFixerForFinding(f)
+		if fixer == nil {
+			continue
+		}
+		key := fmt.Sprintf("%s:%d:%s", f.File, f.Line, fixer.Name())
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		var content []byte
+		if repoRoot != "" && f.File != "" && !filepath.IsAbs(f.File) && !strings.HasPrefix(filepath.Clean(f.File), "..") {
+			content, _ = os.ReadFile(filepath.Join(repoRoot, f.File))
+		}
+		if len(content) == 0 && f.Snippet != "" {
+			content = []byte(f.Snippet)
+		}
+		if len(content) == 0 {
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		prop, err := fixer.GenerateProposal(ctx, repoRoot, f, content)
+		cancel()
+		if err != nil || prop == nil || strings.TrimSpace(prop.Patch) == "" {
+			continue
+		}
+
+		count++
+		fmt.Fprintf(&b, "#### %d. `%s` — `%s:%d` (`%s`)\n\n", count, f.Rule, f.File, f.Line, fixer.Name())
+		fmt.Fprintf(&b, "```diff\n%s\n```\n\n", strings.TrimSpace(prop.Patch))
+		if count >= 15 {
+			break
+		}
+	}
+
+	if count == 0 {
+		b.WriteString("No auto-fixable findings were detected in this PR diff.\n")
+	} else {
+		fmt.Fprintf(&b, "Run `m3tal-review repair --apply` locally to apply allowlisted fixes in a verified sandbox.\n")
+	}
+	b.WriteString("\n<sub>Pure deterministic repair synthesis — no AI models invoked.</sub>")
+	return b.String()
 }

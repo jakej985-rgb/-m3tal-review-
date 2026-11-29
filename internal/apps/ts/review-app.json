@@ -13,6 +13,7 @@
     "ts/security/child-process-exec",
     "ts/security/dom-xss",
     "ts/slop/explicit-any",
-    "ts/slop/redundant-boolean"
+    "ts/slop/redundant-boolean",
+    "ts/bug/eslint-diagnostic"
   ]
 }

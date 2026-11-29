@@ -1,7 +1,7 @@
 .PHONY: build build-apps test vet fmt bench bench-audit bench-jobs lint check release release-all checksums sbom verify-reproducible clean audit audit-sec audit-slop
 
 BUILD_FLAGS = -trimpath -ldflags="-s -w -buildid="
-APP_CMDS = m3tal-review-cpp m3tal-review-go m3tal-review-jvm m3tal-review-python m3tal-review-repo m3tal-review-rust m3tal-review-shell m3tal-review-ts
+APP_CMDS = m3tal-review-cpp m3tal-review-dart m3tal-review-go m3tal-review-jvm m3tal-review-python m3tal-review-repo m3tal-review-rust m3tal-review-shell m3tal-review-ts
 
 build:
 	CGO_ENABLED=0 go build $(BUILD_FLAGS) -o m3tal-review ./cmd/m3tal-review

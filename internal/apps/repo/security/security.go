@@ -9,11 +9,15 @@ import (
 )
 
 var (
-	reSecret       = regexp.MustCompile(`(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk_live_[A-Za-z0-9]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)`)
-	reEnvSecret    = regexp.MustCompile(`^\s*([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*(.+?)\s*$`)
-	rePlaceholder  = regexp.MustCompile(`^(?i:changeme|example|placeholder|your[_-]|xxx+|\*+|<[^>]+>|\$\{[^}]+\}|""|'')$`)
-	rePublicCIDR   = regexp.MustCompile(`["']0\.0\.0\.0/0["']`)
-	reGHAScriptInj = regexp.MustCompile(`\$\{\{\s*(?:github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label)|comment\.body|review\.body|head_commit\.(?:message|author\.(?:name|email))|commits\[[0-9]+\]\.(?:message|author\.(?:name|email))|discussion\.(?:title|body)|workflow_run\.head_branch)|github\.head_ref|inputs\.[A-Za-z0-9_]+)\s*\}\}`)
+	reSecret        = regexp.MustCompile(`(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk_live_[A-Za-z0-9]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)`)
+	reEnvSecret     = regexp.MustCompile(`^\s*([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*(.+?)\s*$`)
+	rePlaceholder   = regexp.MustCompile(`^(?i:changeme|example|placeholder|your[_-]|xxx+|\*+|<[^>]+>|\$\{[^}]+\}|""|'')$`)
+	rePublicCIDR    = regexp.MustCompile(`["']0\.0\.0\.0/0["']`)
+	reGHAScriptInj  = regexp.MustCompile(`\$\{\{\s*(?:github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label)|comment\.body|review\.body|head_commit\.(?:message|author\.(?:name|email))|commits\[[0-9]+\]\.(?:message|author\.(?:name|email))|discussion\.(?:title|body)|workflow_run\.head_branch)|github\.head_ref|inputs\.[A-Za-z0-9_]+)\s*\}\}`)
+	reDockerFrom    = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--platform=\S+\s+)?([^\s]+)(?:\s+AS\s+\S+)?`)
+	reDockerRoot    = regexp.MustCompile(`(?i)^\s*USER\s+(?:root|0)\s*$`)
+	reDockerAddURL  = regexp.MustCompile(`(?i)^\s*ADD\s+https?://`)
+	reK8sPrivileged = regexp.MustCompile(`^\s*(?:privileged|hostNetwork)\s*:\s*true\b`)
 )
 
 // Rules returns all Repo security detector metadata.
@@ -24,6 +28,10 @@ func Rules() []protocol.RuleInfo {
 		{ID: "repo/security/iac-public-cidr", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Summary: "Terraform resource allows unrestricted 0.0.0.0/0 CIDR"},
 		{ID: "repo/security/gha-script-injection", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Summary: "Untrusted GitHub event or input expression interpolated directly inside run script"},
 		{ID: "repo/security/gha-missing-permissions", Category: protocol.CategorySecurity, Severity: protocol.SeverityMedium, Summary: "GitHub Actions workflow does not declare least-privilege top-level permissions"},
+		{ID: "repo/security/docker-latest-tag", Category: protocol.CategorySecurity, Severity: protocol.SeverityMedium, Summary: "Dockerfile FROM uses :latest or unpinned image tag"},
+		{ID: "repo/security/docker-root-user", Category: protocol.CategorySecurity, Severity: protocol.SeverityMedium, Summary: "Dockerfile runs container as root user"},
+		{ID: "repo/security/docker-remote-add", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Summary: "Dockerfile uses ADD with remote HTTP/HTTPS URL"},
+		{ID: "repo/security/k8s-privileged", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Summary: "Kubernetes manifest enables privileged container or hostNetwork"},
 	}
 }
 
@@ -72,6 +80,56 @@ func analyzeWorkflowLine(filePath, raw, trimmed string, lineNum int, allowed fun
 	return out
 }
 
+func isK8sManifest(filePath string, lines []string) bool {
+	if !strings.HasSuffix(filePath, ".yml") && !strings.HasSuffix(filePath, ".yaml") {
+		return false
+	}
+	hasAPI, hasKind := false, false
+	for _, raw := range lines {
+		t := strings.TrimSpace(raw)
+		if strings.HasPrefix(t, "apiVersion:") {
+			hasAPI = true
+		} else if strings.HasPrefix(t, "kind:") {
+			hasKind = true
+		}
+		if hasAPI && hasKind {
+			return true
+		}
+	}
+	return false
+}
+
+func analyzeDockerLine(filePath, raw, trimmed string, lineNum int) []protocol.Finding {
+	var out []protocol.Finding
+	if m := reDockerFrom.FindStringSubmatch(raw); len(m) == 2 {
+		img := m[1]
+		if !strings.EqualFold(img, "scratch") && !strings.Contains(img, "@sha256:") {
+			if strings.HasSuffix(strings.ToLower(img), ":latest") || !strings.Contains(img, ":") {
+				out = append(out, protocol.Finding{
+					Rule: "repo/security/docker-latest-tag", Category: protocol.CategorySecurity, Severity: protocol.SeverityMedium, Confidence: protocol.ConfidenceHigh,
+					File: filePath, Line: lineNum, Message: "Dockerfile base image " + img + " is not pinned to a version tag or digest",
+					Evidence: trimmed, Remediation: "Pin base images to an explicit version tag or @sha256 digest.",
+				})
+			}
+		}
+	}
+	if reDockerRoot.MatchString(raw) {
+		out = append(out, protocol.Finding{
+			Rule: "repo/security/docker-root-user", Category: protocol.CategorySecurity, Severity: protocol.SeverityMedium, Confidence: protocol.ConfidenceHigh,
+			File: filePath, Line: lineNum, Message: "Dockerfile explicitly runs as root user",
+			Evidence: trimmed, Remediation: "Create and switch to a non-root USER before ENTRYPOINT/CMD.",
+		})
+	}
+	if reDockerAddURL.MatchString(raw) {
+		out = append(out, protocol.Finding{
+			Rule: "repo/security/docker-remote-add", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Confidence: protocol.ConfidenceHigh,
+			File: filePath, Line: lineNum, Message: "Dockerfile ADD fetches unverified remote URL",
+			Evidence: trimmed, Remediation: "Use curl/wget with SHA-256 verification instead of ADD with a URL.",
+		})
+	}
+	return out
+}
+
 // Analyze runs Repo security detectors.
 func Analyze(filePath string, lines []string, allowed func(int) bool) []protocol.Finding {
 	var out []protocol.Finding
@@ -79,6 +137,8 @@ func Analyze(filePath string, lines []string, allowed func(int) bool) []protocol
 	isEnv := strings.HasPrefix(base, ".env") && !strings.HasSuffix(base, ".example") && !strings.HasSuffix(base, ".sample")
 	isTF := strings.HasSuffix(filePath, ".tf") || strings.HasSuffix(filePath, ".tfvars")
 	isGHA := isWorkflowFile(filePath)
+	isDocker := base == "Dockerfile" || strings.HasPrefix(base, "Dockerfile.")
+	isK8s := isK8sManifest(filePath, lines)
 
 	hasPermissions := false
 	inRunBlock := false
@@ -98,6 +158,16 @@ func Analyze(filePath string, lines []string, allowed func(int) bool) []protocol
 
 		if !allowed(lineNum) || trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
+		}
+		if isDocker {
+			out = append(out, analyzeDockerLine(filePath, raw, trimmed, lineNum)...)
+		}
+		if isK8s && reK8sPrivileged.MatchString(raw) {
+			out = append(out, protocol.Finding{
+				Rule: "repo/security/k8s-privileged", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Confidence: protocol.ConfidenceHigh,
+				File: filePath, Line: lineNum, Message: "Kubernetes manifest enables privileged execution or hostNetwork",
+				Evidence: trimmed, Remediation: "Set privileged: false and drop unnecessary capabilities.",
+			})
 		}
 		if reSecret.MatchString(raw) {
 			ev := trimmed

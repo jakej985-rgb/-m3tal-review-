@@ -132,13 +132,18 @@ func runPRReview(args []string) error {
 	}
 
 	// Handle PR comment triggers if specified
+	fixRequested := false
 	if opts.HandleComment != "" {
 		botCmd := gh.ParseBotComment(opts.HandleComment)
-		if botCmd != nil && botCmd.Kind != gh.CommandReview {
-			if owner != "" && repo != "" && prNum > 0 {
-				return gh.HandleBotComment(ctx, ghClient, owner, repo, prNum, botCmd)
+		if botCmd != nil {
+			if botCmd.Kind == gh.CommandFix {
+				fixRequested = true
+			} else if botCmd.Kind != gh.CommandReview {
+				if owner != "" && repo != "" && prNum > 0 {
+					return gh.HandleBotComment(ctx, ghClient, owner, repo, prNum, botCmd)
+				}
+				return fmt.Errorf("could not resolve PR metadata for comment command")
 			}
-			return fmt.Errorf("could not resolve PR metadata for comment command")
 		}
 	}
 
@@ -315,8 +320,14 @@ func runPRReview(args []string) error {
 				fmt.Fprintf(os.Stderr, "⚠️ Warning: could not publish GitHub Check Run (ensure checks: write permission is granted): %v\n", err)
 			}
 		}
-		fmt.Printf("✅ Successfully submitted review to GitHub PR #%d (%s, Grade: %s).\n",
-			prNum, report.Verdict, report.Grade.Grade)
+		if fixRequested {
+			fixBody := prreview.FormatFixProposalsComment(findings, repositoryRoot)
+			if err := ghClient.CreateComment(ctx, owner, repo, prNum, fixBody); err != nil {
+				fmt.Fprintf(os.Stderr, "⚠️ Warning: could not post fix comment: %v\n", err)
+			}
+		}
+		fmt.Printf("✅ Successfully submitted review to GitHub PR #%d (%s, Gate: %s, Overall: %s).\n",
+			prNum, report.Verdict, report.GateGrade.Grade, report.Grade.Grade)
 	}
 
 	if report.Verdict == prreview.VerdictRequestChanges && !opts.CommentOnly {

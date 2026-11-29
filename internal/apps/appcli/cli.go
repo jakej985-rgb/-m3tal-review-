@@ -18,11 +18,18 @@ type App interface {
 	Run(protocol.Input) protocol.Output
 }
 
-// Main runs the standard CLI loop (--describe, standalone targets, or stdin JSON) for an App.
+// FixerApp is optionally implemented by apps advertising protocol.CapabilityFix.
+type FixerApp interface {
+	App
+	Fix(protocol.FixInput) protocol.FixOutput
+}
+
+// Main runs the standard CLI loop (--describe, --fix, standalone targets, or stdin JSON) for an App.
 func Main(name string, app App, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	describe := fs.Bool("describe", false, "Print app capabilities and exit")
+	fixMode := fs.Bool("fix", false, "Emit deterministic fix patches for input findings")
 	format := fs.String("format", "json", "Output format for standalone mode: json|text|sarif|github")
 	if err := fs.Parse(args); err != nil {
 		return protocol.ExitError
@@ -32,6 +39,30 @@ func Main(name string, app App, args []string, stdin io.Reader, stdout, stderr i
 	if *describe {
 		if err := json.NewEncoder(stdout).Encode(desc); err != nil {
 			fmt.Fprintf(stderr, "encode describe: %v\n", err)
+			return protocol.ExitError
+		}
+		return protocol.ExitClean
+	}
+
+	if *fixMode {
+		fixer, ok := app.(FixerApp)
+		if !ok {
+			fmt.Fprintf(stderr, "%s does not support --fix\n", name)
+			return protocol.ExitError
+		}
+		raw, err := io.ReadAll(io.LimitReader(stdin, protocol.MaxInputBytes+1))
+		if err != nil {
+			fmt.Fprintf(stderr, "read stdin: %v\n", err)
+			return protocol.ExitError
+		}
+		var fixIn protocol.FixInput
+		if err := json.Unmarshal(raw, &fixIn); err != nil || fixIn.Protocol != protocol.Version {
+			fmt.Fprintf(stderr, "invalid fix input: %v\n", err)
+			return protocol.ExitProtocol
+		}
+		fixOut := fixer.Fix(fixIn)
+		if err := json.NewEncoder(stdout).Encode(fixOut); err != nil {
+			fmt.Fprintf(stderr, "encode fix output: %v\n", err)
 			return protocol.ExitError
 		}
 		return protocol.ExitClean

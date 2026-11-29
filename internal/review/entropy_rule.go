@@ -229,6 +229,10 @@ func isCommonNonSecret(token string) bool {
 	if strings.Count(token, "/") >= 2 || strings.Count(token, "\\") >= 2 {
 		return true
 	}
+	// Shell/CI template interpolations (e.g. "${RUNNER_TEMP}/m3tal-review-bin")
+	if strings.Contains(token, "${") {
+		return true
+	}
 	return false
 }
 

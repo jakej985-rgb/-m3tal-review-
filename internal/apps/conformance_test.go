@@ -89,6 +89,14 @@ func TestLanguageAppsConformance(t *testing.T) {
 			badFile:      protocol.File{Path: "App.kt", Status: "added", Content: "fun bad() { GlobalScope.launch { } }\n"},
 			wantRule:     "jvm/bug/coroutine-global-scope",
 		},
+		{
+			name:         "review-dart",
+			pkg:          "../../cmd/m3tal-review-dart",
+			manifestPath: "../../internal/apps/dart/review-app.json",
+			cleanFile:    protocol.File{Path: "lib/ok.dart", Status: "added", Content: "int ok(int x) => x + 1;\n"},
+			badFile:      protocol.File{Path: "lib/bad.dart", Status: "added", Content: "final u = 'http://example.com';\n"},
+			wantRule:     "dart/security/insecure-http",
+		},
 	}
 
 	for _, tc := range cases {

@@ -196,4 +196,10 @@ func TestEntropyRuleEdgeCases(t *testing.T) {
 	if len(findingsEmpty) != 0 {
 		t.Errorf("expected 0 findings for empty diff, got %d", len(findingsEmpty))
 	}
+
+	// Shell/CI template interpolations must not trigger high-entropy-secret
+	tmplDiff := makeDiff(".github/actions/setup/action.yml", "BIN_DIR=\"${RUNNER_TEMP}/m3tal-review-bin\"\n")
+	if got := rule.Check(tmplDiff); len(got) != 0 {
+		t.Errorf("expected 0 findings for template path, got %+v", got)
+	}
 }

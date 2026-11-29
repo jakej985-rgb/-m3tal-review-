@@ -262,9 +262,11 @@ func runMultiLangCheckCommand(args []string) error {
 		})
 	}
 
-	cache := analyzers.NewResultCache(version)
+	cachePath := filepath.Join(inv.Root, ".m3tal-review", "cache", "analyzers.json")
+	cache := analyzers.LoadResultCache(version, cachePath)
 	configKey := fmt.Sprintf("profile=%s;lang=%s", opts.Profile, strings.Join(opts.Language, ","))
 	rep := reg.RunPlan(context.Background(), plan, inv.Root, targetFiles, det, fws, configKey, cache)
+	_ = cache.Save(cachePath)
 	if len(skippedFiles) > 0 {
 		rep.Incomplete = true
 	}

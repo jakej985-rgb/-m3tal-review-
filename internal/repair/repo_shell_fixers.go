@@ -18,9 +18,9 @@ func (ShellUnquotedVarFixer) CanFix(f review.Finding) bool {
 	return f.Rule == "shell/bug/unquoted-var-expansion" || f.Rule == "shell/security/unquoted-rm-var"
 }
 
-// quoteUnquotedShellVars wraps unquoted $VAR and ${VAR} tokens in double quotes
+// QuoteUnquotedShellVars wraps unquoted $VAR and ${VAR} tokens in double quotes
 // while leaving tokens inside single quotes, double quotes, or comments untouched.
-func quoteUnquotedShellVars(line string) string {
+func QuoteUnquotedShellVars(line string) string {
 	var b strings.Builder
 	inSingle, inDouble, escaped := false, false, false
 	for i := 0; i < len(line); i++ {
@@ -100,7 +100,7 @@ func (ShellUnquotedVarFixer) GenerateProposal(_ context.Context, _ string, f rev
 	}
 
 	orig := lines[idx]
-	updated := quoteUnquotedShellVars(orig)
+	updated := QuoteUnquotedShellVars(orig)
 	if updated == orig {
 		return nil, nil
 	}
