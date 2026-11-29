@@ -1,8 +1,7 @@
 # Documentation
 
 Entry point for `m3tal-review` documentation. Start with
-[ARCHITECTURE.md](ARCHITECTURE.md) and [threat-model.md](threat-model.md);
-dated plans, audits, and release reports are under [history/](history/).
+[ARCHITECTURE.md](ARCHITECTURE.md) and [threat-model.md](threat-model.md).
 
 ## Current reference
 
@@ -37,17 +36,3 @@ dated plans, audits, and release reports are under [history/](history/).
 and tested but not wired into the CLI. Their code lives in
 `internal/experimental/`; see the [package README](../internal/experimental/README.md)
 for status and known duplication with shipped behavior.
-
-## History
-
-[docs/history/](history/) holds dated material kept for audit purposes:
-
-- [completion-report.md](history/completion-report.md) — earlier release gate report.
-- [improvement-plan.md](history/improvement-plan.md) and
-  [improvement-1000.md](history/improvement-1000.md) — phased improvement backlogs.
-- [backlog-plan.md](history/backlog-plan.md) — plan for the improvement backlog.
-- [fp-tuning.md](history/fp-tuning.md) — earlier false-positive tuning notes.
-- [audits/](history/audits/) — core, repair, semantic, and performance audits.
-- [storage-split.md](history/storage-split.md) — why only history/fs ops moved out of `internal/review`.
-
-These documents may not reflect the current codebase.

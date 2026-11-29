@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/review/language"
+	"github.com/jakej985-rgb/m3tal-review/internal/review/rulekit"
 )
 
 // Supported framework identifiers
@@ -53,69 +54,69 @@ var (
 // GinPack returns the versioned rule pack for the Gin web framework.
 func GinPack(repoRoot string) FrameworkPack {
 	rules := []Rule{
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "gin-unhandled-binding",
-			severity:    "medium",
-			remediation: "Check error returned by c.ShouldBind/Bind: if err := c.ShouldBindJSON(&req); err != nil { c.AbortWithStatusJSON(400, ...); return }",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "gin-unhandled-binding",
+			Severity:    "medium",
+			Remediation: "Check error returned by c.ShouldBind/Bind: if err := c.ShouldBindJSON(&req); err != nil { c.AbortWithStatusJSON(400, ...); return }",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:_\s*=\s*c\.(?:ShouldBind|Bind)\w*\s*\(|^\s*c\.(?:ShouldBind|Bind)\w*\s*\([^)]*\)\s*$)`),
-					message:  "Unhandled Gin binding error; request payload validation failure will be ignored",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:_\s*=\s*c\.(?:ShouldBind|Bind)\w*\s*\(|^\s*c\.(?:ShouldBind|Bind)\w*\s*\([^)]*\)\s*$)`),
+					Message:  "Unhandled Gin binding error; request payload validation failure will be ignored",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "gin-wildcard-cors",
-			severity:    "high",
-			raw:         true,
-			remediation: "Configure explicit allowed origins rather than wildcard '*' when AllowCredentials is true.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "gin-wildcard-cors",
+			Severity:    "high",
+			Raw:         true,
+			Remediation: "Configure explicit allowed origins rather than wildcard '*' when AllowCredentials is true.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:cors\.Default\(\)|AllowAllOrigins:\s*true|AllowOrigins:\s*\[\]string\{"\*"\}|AllowOrigins:\s*\[\]string\{[^}]*"\*"[^}]*\}[^;]{0,120}?AllowCredentials:\s*true)`),
-					message:  "Gin CORS configuration allows wildcard origin with credentials enabled",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:cors\.Default\(\)|AllowAllOrigins:\s*true|AllowOrigins:\s*\[\]string\{"\*"\}|AllowOrigins:\s*\[\]string\{[^}]*"\*"[^}]*\}[^;]{0,120}?AllowCredentials:\s*true)`),
+					Message:  "Gin CORS configuration allows wildcard origin with credentials enabled",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "gin-missing-recovery",
-			severity:    "medium",
-			remediation: "Add r.Use(gin.Recovery()) to recover from panics and return a 500 error.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "gin-missing-recovery",
+			Severity:    "medium",
+			Remediation: "Add r.Use(gin.Recovery()) to recover from panics and return a 500 error.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`\bgin\.New\(\)`),
-					message:  "Gin engine initialized with gin.New() without Recovery middleware; unhandled panics will crash the server",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`\bgin\.New\(\)`),
+					Message:  "Gin engine initialized with gin.New() without Recovery middleware; unhandled panics will crash the server",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "gin-unsafe-param-reflection",
-			severity:    "high",
-			remediation: "Sanitize route parameters before writing to response, or use typed JSON responses.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "gin-unsafe-param-reflection",
+			Severity:    "high",
+			Remediation: "Sanitize route parameters before writing to response, or use typed JSON responses.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`\bc\.(?:String|Writer\.Write(?:String)?|HTML)\s*\([^;]{0,160}?\bc\.(?:Param|Query)\s*\(`),
-					message:  "Gin route parameter or query reflected directly into response body; risk of XSS or response splitting",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`\bc\.(?:String|Writer\.Write(?:String)?|HTML)\s*\([^;]{0,160}?\bc\.(?:Param|Query)\s*\(`),
+					Message:  "Gin route parameter or query reflected directly into response body; risk of XSS or response splitting",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "gin-debug-mode",
-			severity:    "low",
-			remediation: "Use gin.SetMode(gin.ReleaseMode) or configure mode via the GIN_MODE environment variable in production.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "gin-debug-mode",
+			Severity:    "low",
+			Remediation: "Use gin.SetMode(gin.ReleaseMode) or configure mode via the GIN_MODE environment variable in production.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`\bgin\.SetMode\s*\(\s*gin\.DebugMode\s*\)`),
-					message:  "Gin debug mode enabled explicitly; verbose internal routing details and headers may be leaked",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`\bgin\.SetMode\s*\(\s*gin\.DebugMode\s*\)`),
+					Message:  "Gin debug mode enabled explicitly; verbose internal routing details and headers may be leaked",
 				},
 			},
 		},
@@ -132,56 +133,56 @@ func GinPack(repoRoot string) FrameworkPack {
 // EchoPack returns the versioned rule pack for the Echo web framework.
 func EchoPack(repoRoot string) FrameworkPack {
 	rules := []Rule{
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "echo-unhandled-binding",
-			severity:    "medium",
-			remediation: "Check error: if err := c.Bind(&req); err != nil { return echo.NewHTTPError(http.StatusBadRequest, err.Error()) }",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "echo-unhandled-binding",
+			Severity:    "medium",
+			Remediation: "Check error: if err := c.Bind(&req); err != nil { return echo.NewHTTPError(http.StatusBadRequest, err.Error()) }",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:_\s*=\s*c\.Bind\s*\(|^\s*c\.Bind\s*\([^)]*\)\s*$)`),
-					message:  "Unhandled Echo binding error; unvalidated input continues execution",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:_\s*=\s*c\.Bind\s*\(|^\s*c\.Bind\s*\([^)]*\)\s*$)`),
+					Message:  "Unhandled Echo binding error; unvalidated input continues execution",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "echo-wildcard-cors",
-			severity:    "high",
-			raw:         true,
-			remediation: "Specify explicit origins in AllowOrigins when AllowCredentials is true.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "echo-wildcard-cors",
+			Severity:    "high",
+			Raw:         true,
+			Remediation: "Specify explicit origins in AllowOrigins when AllowCredentials is true.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:AllowOrigins:\s*\[\]string\{"\*"\}|middleware\.DefaultCORSConfig)`),
-					message:  "Echo CORS configuration allows wildcard origin with credentials enabled",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:AllowOrigins:\s*\[\]string\{"\*"\}|middleware\.DefaultCORSConfig)`),
+					Message:  "Echo CORS configuration allows wildcard origin with credentials enabled",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "echo-missing-recovery",
-			severity:    "medium",
-			remediation: "Add e.Use(middleware.Recover()) to protect against panic crashes.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "echo-missing-recovery",
+			Severity:    "medium",
+			Remediation: "Add e.Use(middleware.Recover()) to protect against panic crashes.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`\becho\.New\(\)`),
-					message:  "Echo instance created without Recover middleware; panics in handlers will crash the server",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`\becho\.New\(\)`),
+					Message:  "Echo instance created without Recover middleware; panics in handlers will crash the server",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "echo-unsafe-param-reflection",
-			severity:    "high",
-			remediation: "Sanitize route parameters or use secure templates/JSON responses.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "echo-unsafe-param-reflection",
+			Severity:    "high",
+			Remediation: "Sanitize route parameters or use secure templates/JSON responses.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`\bc\.(?:HTML|String|Blob|Response\(\)\.Write(?:String)?)\s*\([^;]{0,160}?\bc\.(?:Param|QueryParam)\s*\(`),
-					message:  "Echo route parameter reflected directly in response body without sanitization",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`\bc\.(?:HTML|String|Blob|Response\(\)\.Write(?:String)?)\s*\([^;]{0,160}?\bc\.(?:Param|QueryParam)\s*\(`),
+					Message:  "Echo route parameter reflected directly in response body without sanitization",
 				},
 			},
 		},
@@ -198,61 +199,61 @@ func EchoPack(repoRoot string) FrameworkPack {
 // ChiPack returns the versioned rule pack for the Chi router framework.
 func ChiPack(repoRoot string) FrameworkPack {
 	rules := []Rule{
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "chi-unhandled-binding",
-			severity:    "medium",
-			remediation: "Check error returned by render.Bind: if err := render.Bind(r, &req); err != nil { render.Render(w, r, ...); return }",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "chi-unhandled-binding",
+			Severity:    "medium",
+			Remediation: "Check error returned by render.Bind: if err := render.Bind(r, &req); err != nil { render.Render(w, r, ...); return }",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:_\s*=\s*render\.(?:Bind|Decode)\w*\s*\(|^\s*render\.(?:Bind|Decode\w*)\s*\([^)]*\)\s*$)`),
-					message:  "Unhandled Chi render.Bind or Decode error; invalid request payloads may trigger runtime errors",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:_\s*=\s*render\.(?:Bind|Decode)\w*\s*\(|^\s*render\.(?:Bind|Decode\w*)\s*\([^)]*\)\s*$)`),
+					Message:  "Unhandled Chi render.Bind or Decode error; invalid request payloads may trigger runtime errors",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "chi-wildcard-cors",
-			severity:    "high",
-			raw:         true,
-			remediation: "Restrict AllowedOrigins to specific trusted origins rather than wildcard '*'.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "chi-wildcard-cors",
+			Severity:    "high",
+			Raw:         true,
+			Remediation: "Restrict AllowedOrigins to specific trusted origins rather than wildcard '*'.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:AllowedOrigins:\s*\[\]string\{"\*"\}|AllowedOrigins:\s*\[\]string\{[^}]*"\*"[^}]*\}[^;]{0,120}?AllowCredentials:\s*true)`),
-					message:  "Chi CORS middleware allows wildcard origin with AllowCredentials enabled",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:AllowedOrigins:\s*\[\]string\{"\*"\}|AllowedOrigins:\s*\[\]string\{[^}]*"\*"[^}]*\}[^;]{0,120}?AllowCredentials:\s*true)`),
+					Message:  "Chi CORS middleware allows wildcard origin with AllowCredentials enabled",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "chi-missing-recovery",
-			severity:    "medium",
+		&rulekit.PatternRule{
+			Runtime:  rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName: "chi-missing-recovery",
+			Severity: "medium",
 			// Files that wire up any Recoverer (chi's or a custom one such as
 			// apiMiddleware.Recoverer) or call recover() directly are covered.
-			suppress: regexp.MustCompile(`(?i)Recoverer|recover\s*\(\s*\)`),
+			Suppress: regexp.MustCompile(`(?i)Recoverer|recover\s*\(\s*\)`),
 			// Test routers legitimately omit recovery middleware.
-			excludePattern: regexp.MustCompile(`_test\.go$`),
-			remediation:    "Add r.Use(middleware.Recoverer) to router middleware chain.",
-			patterns: []langPattern{
+			ExcludePattern: regexp.MustCompile(`_test\.go$`),
+			Remediation:    "Add r.Use(middleware.Recoverer) to router middleware chain.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`\bchi\.NewRouter\(\)`),
-					message:  "Chi router initialized without middleware.Recoverer; uncaught panics will crash the process",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`\bchi\.NewRouter\(\)`),
+					Message:  "Chi router initialized without middleware.Recoverer; uncaught panics will crash the process",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "chi-unsafe-param-reflection",
-			severity:    "high",
-			remediation: "Sanitize URL parameters before writing to response or use html/template escaping.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "chi-unsafe-param-reflection",
+			Severity:    "high",
+			Remediation: "Sanitize URL parameters before writing to response or use html/template escaping.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:w\.Write|fmt\.Fprintf\s*\(\s*w)\s*\([^;]{0,160}?\bchi\.URLParam\s*\(`),
-					message:  "Chi URLParam reflected directly into response writer without sanitization",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:w\.Write|fmt\.Fprintf\s*\(\s*w)\s*\([^;]{0,160}?\bchi\.URLParam\s*\(`),
+					Message:  "Chi URLParam reflected directly into response writer without sanitization",
 				},
 			},
 		},
@@ -269,56 +270,56 @@ func ChiPack(repoRoot string) FrameworkPack {
 // FiberPack returns the versioned rule pack for the Fiber web framework.
 func FiberPack(repoRoot string) FrameworkPack {
 	rules := []Rule{
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "fiber-unhandled-binding",
-			severity:    "medium",
-			remediation: "Check error: if err := c.BodyParser(&req); err != nil { return c.Status(fiber.StatusBadRequest).SendString(err.Error()) }",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "fiber-unhandled-binding",
+			Severity:    "medium",
+			Remediation: "Check error: if err := c.BodyParser(&req); err != nil { return c.Status(fiber.StatusBadRequest).SendString(err.Error()) }",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:_\s*=\s*c\.(?:BodyParser|QueryParser|ParamsInt)\s*\(|^\s*c\.(?:BodyParser|QueryParser)\s*\([^)]*\)\s*$)`),
-					message:  "Unhandled Fiber BodyParser or QueryParser error; invalid input will not be rejected",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:_\s*=\s*c\.(?:BodyParser|QueryParser|ParamsInt)\s*\(|^\s*c\.(?:BodyParser|QueryParser)\s*\([^)]*\)\s*$)`),
+					Message:  "Unhandled Fiber BodyParser or QueryParser error; invalid input will not be rejected",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "fiber-wildcard-cors",
-			severity:    "high",
-			raw:         true,
-			remediation: "Specify explicit origins in AllowOrigins rather than '*' when AllowCredentials is true.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "fiber-wildcard-cors",
+			Severity:    "high",
+			Raw:         true,
+			Remediation: "Specify explicit origins in AllowOrigins rather than '*' when AllowCredentials is true.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:AllowOrigins:\s*"[*]"[^;]{0,120}?AllowCredentials:\s*true|AllowCredentials:\s*true[^;]{0,120}?AllowOrigins:\s*"[*]")`),
-					message:  "Fiber CORS middleware allows wildcard '*' origin with AllowCredentials enabled",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:AllowOrigins:\s*"[*]"[^;]{0,120}?AllowCredentials:\s*true|AllowCredentials:\s*true[^;]{0,120}?AllowOrigins:\s*"[*]")`),
+					Message:  "Fiber CORS middleware allows wildcard '*' origin with AllowCredentials enabled",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "fiber-missing-recovery",
-			severity:    "medium",
-			remediation: "Add app.Use(recover.New()) after creating the Fiber app.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "fiber-missing-recovery",
+			Severity:    "medium",
+			Remediation: "Add app.Use(recover.New()) after creating the Fiber app.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`\bfiber\.New\(\)`),
-					message:  "Fiber application created without recover middleware; handler panics will terminate the process",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`\bfiber\.New\(\)`),
+					Message:  "Fiber application created without recover middleware; handler panics will terminate the process",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "fiber-unsafe-param-reflection",
-			severity:    "high",
-			remediation: "Sanitize route parameters before writing to response.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "fiber-unsafe-param-reflection",
+			Severity:    "high",
+			Remediation: "Sanitize route parameters before writing to response.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`\bc\.(?:SendString|Send|Format)\s*\([^;]{0,160}?\bc\.Params\s*\(`),
-					message:  "Fiber route parameter reflected directly in response body without sanitization",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`\bc\.(?:SendString|Send|Format)\s*\([^;]{0,160}?\bc\.Params\s*\(`),
+					Message:  "Fiber route parameter reflected directly in response body without sanitization",
 				},
 			},
 		},
@@ -335,56 +336,56 @@ func FiberPack(repoRoot string) FrameworkPack {
 // NetHTTPPack returns the versioned rule pack for standard net/http.
 func NetHTTPPack(repoRoot string) FrameworkPack {
 	rules := []Rule{
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "http-unhandled-body-read",
-			severity:    "medium",
-			remediation: "Check decode error: if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, err.Error(), 400); return }",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "http-unhandled-body-read",
+			Severity:    "medium",
+			Remediation: "Check decode error: if err := json.NewDecoder(r.Body).Decode(&req); err != nil { http.Error(w, err.Error(), 400); return }",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:_\s*=\s*json\.NewDecoder\s*\(\s*r\.Body\s*\)\.Decode\s*\(|^\s*json\.NewDecoder\s*\(\s*r\.Body\s*\)\.Decode\s*\([^)]*\)\s*$)`),
-					message:  "Unhandled json.NewDecoder.Decode error on HTTP request body",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:_\s*=\s*json\.NewDecoder\s*\(\s*r\.Body\s*\)\.Decode\s*\(|^\s*json\.NewDecoder\s*\(\s*r\.Body\s*\)\.Decode\s*\([^)]*\)\s*$)`),
+					Message:  "Unhandled json.NewDecoder.Decode error on HTTP request body",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "http-wildcard-cors",
-			severity:    "high",
-			raw:         true,
-			remediation: "Do not combine wildcard CORS origin with credentials.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "http-wildcard-cors",
+			Severity:    "high",
+			Raw:         true,
+			Remediation: "Do not combine wildcard CORS origin with credentials.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?s)Header\(\)\.Set\s*\(\s*"Access-Control-Allow-Origin"\s*,\s*"\*"\s*\).*?Header\(\)\.Set\s*\(\s*"Access-Control-Allow-Credentials"\s*,\s*"true"\s*\)|(?s)Header\(\)\.Set\s*\(\s*"Access-Control-Allow-Credentials"\s*,\s*"true"\s*\).*?Header\(\)\.Set\s*\(\s*"Access-Control-Allow-Origin"\s*,\s*"\*"\s*\)`),
-					message:  "Wildcard Access-Control-Allow-Origin '*' combined with Access-Control-Allow-Credentials true",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?s)Header\(\)\.Set\s*\(\s*"Access-Control-Allow-Origin"\s*,\s*"\*"\s*\).*?Header\(\)\.Set\s*\(\s*"Access-Control-Allow-Credentials"\s*,\s*"true"\s*\)|(?s)Header\(\)\.Set\s*\(\s*"Access-Control-Allow-Credentials"\s*,\s*"true"\s*\).*?Header\(\)\.Set\s*\(\s*"Access-Control-Allow-Origin"\s*,\s*"\*"\s*\)`),
+					Message:  "Wildcard Access-Control-Allow-Origin '*' combined with Access-Control-Allow-Credentials true",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "http-missing-timeouts",
-			severity:    "medium",
-			remediation: "Configure explicit ReadTimeout and WriteTimeout on http.Server.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "http-missing-timeouts",
+			Severity:    "medium",
+			Remediation: "Configure explicit ReadTimeout and WriteTimeout on http.Server.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`\bhttp\.ListenAndServe\s*\(`),
-					message:  "HTTP server created with default http.ListenAndServe without ReadTimeout/WriteTimeout; vulnerable to slowloris DoS",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`\bhttp\.ListenAndServe\s*\(`),
+					Message:  "HTTP server created with default http.ListenAndServe without ReadTimeout/WriteTimeout; vulnerable to slowloris DoS",
 				},
 			},
 		},
-		&patternRule{
-			ruleRuntime: ruleRuntime{repositoryRoot: repoRoot},
-			name:        "http-unsafe-param-reflection",
-			severity:    "high",
-			remediation: "Sanitize or escape request parameters before writing to response writer.",
-			patterns: []langPattern{
+		&rulekit.PatternRule{
+			Runtime:     rulekit.Runtime{RepositoryRoot: repoRoot},
+			RuleName:    "http-unsafe-param-reflection",
+			Severity:    "high",
+			Remediation: "Sanitize or escape request parameters before writing to response writer.",
+			Patterns: []rulekit.LangPattern{
 				{
-					language: language.LanguageGo,
-					pattern:  regexp.MustCompile(`(?:w\.Write|fmt\.Fprintf\s*\(\s*w)\s*\([^;]{0,160}?(?:r\.PathValue|r\.URL\.Query\(\)\.Get)\s*\(`),
-					message:  "HTTP request parameter reflected directly in response without HTML escaping or sanitization",
+					Language: language.LanguageGo,
+					Pattern:  regexp.MustCompile(`(?:w\.Write|fmt\.Fprintf\s*\(\s*w)\s*\([^;]{0,160}?(?:r\.PathValue|r\.URL\.Query\(\)\.Get)\s*\(`),
+					Message:  "HTTP request parameter reflected directly in response without HTML escaping or sanitization",
 				},
 			},
 		},

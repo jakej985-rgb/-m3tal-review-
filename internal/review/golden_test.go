@@ -39,7 +39,7 @@ func TestGoldenPositives(t *testing.T) {
 		"unsafe-c-functions", "cleartext-websocket",
 	}
 	fired := map[string]bool{}
-	for _, r := range ExtraRules("/tmp/nonexistent-root") {
+	for _, r := range HeuristicRules("/tmp/nonexistent-root") {
 		for _, f := range r.Check(fixture) {
 			fired[f.Rule] = true
 		}
@@ -57,7 +57,7 @@ func TestGoldenClean(t *testing.T) {
 	fixture := extraDiff("main.go", "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello\")\n}\n") +
 		extraDiff("util.py", "def add(a, b):\n    return a + b\n") +
 		extraDiff("app.js", "function add(a, b) {\n  return a + b;\n}\n")
-	for _, r := range ExtraRules("/tmp/nonexistent-root") {
+	for _, r := range HeuristicRules("/tmp/nonexistent-root") {
 		for _, f := range r.Check(fixture) {
 			t.Errorf("clean fixture: rule %q fired on %s:%d (%s)", f.Rule, f.File, f.Line, f.Message)
 		}

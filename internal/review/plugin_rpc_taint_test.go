@@ -827,7 +827,7 @@ func Other() {
 `
 	diff := extraDiff("auth/oauth.go", src)
 	found := false
-	for _, r := range ExtraRules("") {
+	for _, r := range HeuristicRules("") {
 		if r.Name() != "default-http-client" {
 			continue
 		}
@@ -857,7 +857,7 @@ func TestAndroidManifestRule(t *testing.T) {
 `
 	diff := extraDiff("app/src/main/AndroidManifest.xml", manifest)
 	var found []Finding
-	for _, r := range ExtraRules("") {
+	for _, r := range HeuristicRules("") {
 		if r.Name() == "android-manifest" {
 			found = append(found, r.Check(diff)...)
 		}
@@ -888,7 +888,7 @@ fun fetch(url: String): String {
 `
 	diff := extraDiff("app/src/main/java/com/example/Net.kt", kt)
 	rules := map[string]bool{}
-	for _, r := range ExtraRules("") {
+	for _, r := range HeuristicRules("") {
 		switch r.Name() {
 		case "xxe", "unbounded-read":
 			if len(r.Check(diff)) > 0 {
@@ -1202,7 +1202,7 @@ func TestAndroidManifestQuotesAndDebugVariant(t *testing.T) {
 `
 	run := func(path string) int {
 		n := 0
-		for _, r := range ExtraRules("") {
+		for _, r := range HeuristicRules("") {
 			if r.Name() == "android-manifest" {
 				n += len(r.Check(extraDiff(path, manifest)))
 			}
@@ -1220,7 +1220,7 @@ func TestAndroidManifestQuotesAndDebugVariant(t *testing.T) {
 func TestKotlinUnboundedReadNonNullAssertion(t *testing.T) {
 	kt := "package x\n\nfun f(): String {\n    return response.body!!.string()\n}\n"
 	diff := extraDiff("app/src/main/java/x/F.kt", kt)
-	for _, r := range ExtraRules("") {
+	for _, r := range HeuristicRules("") {
 		if r.Name() == "unbounded-read" && len(r.Check(diff)) > 0 {
 			return
 		}

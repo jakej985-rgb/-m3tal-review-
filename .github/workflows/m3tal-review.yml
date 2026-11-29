@@ -55,15 +55,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" = "issue_comment" ]; then
+          if [ "${EVENT_NAME}" = "issue_comment" ]; then
             m3tal-review pr-review \
-              --pr="${{ github.event.issue.number }}" \
-              --handle-comment="${{ github.event.comment.body }}" \
+              --pr="${PR_NUMBER}" \
+              --handle-comment="${COMMENT_BODY}" \
               --post-gh
           else
             m3tal-review pr-review \
-              --base="origin/${{ github.base_ref }}" \
-              --pr="${{ github.event.pull_request.number }}" \
+              --base="origin/${BASE_REF}" \
+              --pr="${PR_NUMBER}" \
               --post-gh
           fi

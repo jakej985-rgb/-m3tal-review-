@@ -576,3 +576,21 @@ func sortFindings(findings []review.Finding, sortBy string) []review.Finding {
 	}
 	return sorted
 }
+
+// ruleAllowed reports whether ruleName survives --only/--skip filters.
+func ruleAllowed(only, skip []string, ruleName string) bool {
+	for _, s := range skip {
+		if s == ruleName {
+			return false
+		}
+	}
+	if len(only) == 0 {
+		return true
+	}
+	for _, s := range only {
+		if s == ruleName {
+			return true
+		}
+	}
+	return false
+}
