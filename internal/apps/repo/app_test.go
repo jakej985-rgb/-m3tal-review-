@@ -52,9 +52,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - env:
+      - run: |
+          gh pr view "${{ github.event.pull_request.number }}"
+        env:
           TITLE: ${{ github.event.pull_request.title }}
-        run: echo "$TITLE"
 `
 	out := (App{}).Run(protocol.Input{
 		Protocol: protocol.Version,

@@ -50,6 +50,7 @@ type PRReviewReport struct {
 	AppsUsed        []string           `json:"apps_used,omitempty"`
 	FailedApps      []string           `json:"failed_apps,omitempty"`
 	SemanticRan     bool               `json:"semantic_ran,omitempty"`
+	Incomplete      bool               `json:"incomplete,omitempty"`
 }
 
 // FormatOptions configures report generation.
@@ -59,6 +60,7 @@ type FormatOptions struct {
 	AppsUsed    []string
 	FailedApps  []string
 	SemanticRan bool
+	Incomplete  bool
 }
 
 const SummaryMarkerTag = "<!-- m3tal-review:summary -->"
@@ -92,6 +94,7 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 		AppsUsed:      opts.AppsUsed,
 		FailedApps:    opts.FailedApps,
 		SemanticRan:   opts.SemanticRan,
+		Incomplete:    opts.Incomplete || len(opts.FailedApps) > 0,
 	}
 
 	for _, f := range findings {
@@ -112,7 +115,7 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 		report.Verdict = VerdictComment
 	} else if report.CriticalCount > 0 || report.HighCount > 0 {
 		report.Verdict = VerdictRequestChanges
-	} else if report.MediumCount > 0 {
+	} else if report.MediumCount > 0 || report.Incomplete {
 		report.Verdict = VerdictComment
 	} else {
 		report.Verdict = VerdictApprove

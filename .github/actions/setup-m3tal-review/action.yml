@@ -26,8 +26,7 @@ runs:
         SOURCE_DIR: ${{ inputs.source-dir }}
       run: |
         set -euo pipefail
-        BIN_DIR="${RUNNER_TEMP}/m3tal-review-bin"
-        mkdir -p "${BIN_DIR}"
+        mkdir -p "$RUNNER_TEMP/bin"
         cmds=(
           m3tal-review
           m3tal-review-cpp
@@ -42,7 +41,7 @@ runs:
         (
           cd "${SOURCE_DIR}"
           for cmd in "${cmds[@]}"; do
-            CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o "${BIN_DIR}/${cmd}" "./cmd/${cmd}"
+            CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o "$RUNNER_TEMP/bin/${cmd}" "./cmd/${cmd}"
           done
         )
-        echo "${BIN_DIR}" >> "${GITHUB_PATH}"
+        echo "$RUNNER_TEMP/bin" >> "${GITHUB_PATH}"
