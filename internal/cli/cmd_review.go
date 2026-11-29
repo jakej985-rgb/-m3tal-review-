@@ -86,10 +86,17 @@ func runCheckCommand() error {
 }
 
 func runReviewCommand(commandArgs []string) error {
+	prMode := false
+	forwarded := make([]string, 0, len(commandArgs))
 	for _, arg := range commandArgs {
 		if arg == "--pr-mode" {
-			return runPRReview(commandArgs)
+			prMode = true
+			continue
 		}
+		forwarded = append(forwarded, arg)
+	}
+	if prMode {
+		return runPRReview(forwarded)
 	}
 	options, err := parseReviewOptions(commandArgs)
 	if err != nil {

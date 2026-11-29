@@ -135,15 +135,16 @@ func runPRReview(args []string) error {
 	fixRequested := false
 	if opts.HandleComment != "" {
 		botCmd := gh.ParseBotComment(opts.HandleComment)
-		if botCmd != nil {
-			if botCmd.Kind == gh.CommandFix {
-				fixRequested = true
-			} else if botCmd.Kind != gh.CommandReview {
-				if owner != "" && repo != "" && prNum > 0 {
-					return gh.HandleBotComment(ctx, ghClient, owner, repo, prNum, botCmd)
-				}
-				return fmt.Errorf("could not resolve PR metadata for comment command")
+		if botCmd == nil {
+			return nil
+		}
+		if botCmd.Kind == gh.CommandFix {
+			fixRequested = true
+		} else if botCmd.Kind != gh.CommandReview {
+			if owner != "" && repo != "" && prNum > 0 {
+				return gh.HandleBotComment(ctx, ghClient, owner, repo, prNum, botCmd)
 			}
+			return fmt.Errorf("could not resolve PR metadata for comment command")
 		}
 	}
 
@@ -217,7 +218,7 @@ func runPRReview(args []string) error {
 
 	var remoteFileContents map[string][]byte
 	remoteDownloadIncomplete := false
-	if usedRemoteDiff && (appsEnabled || fixRequested) {
+	if usedRemoteDiff {
 		headRef := ""
 		if prMeta != nil {
 			headRef = prMeta.HeadSHA
@@ -289,12 +290,13 @@ func runPRReview(args []string) error {
 
 	// Generate AI-like PR Review
 	formatOpts := prreview.FormatOptions{
-		CommentOnly: opts.CommentOnly,
-		RepoRoot:    repositoryRoot,
-		AppsUsed:    appsUsed,
-		FailedApps:  failedApps,
-		SemanticRan: semanticRan,
-		Incomplete:  appIncomplete || semanticIncomplete,
+		CommentOnly:  opts.CommentOnly,
+		RepoRoot:     repositoryRoot,
+		FileContents: remoteFileContents,
+		AppsUsed:     appsUsed,
+		FailedApps:   failedApps,
+		SemanticRan:  semanticRan,
+		Incomplete:   appIncomplete || semanticIncomplete,
 	}
 
 	report, err := prreview.GeneratePRReview(findings, fileDiffs, formatOpts)
@@ -497,8 +499,23 @@ func runInteractiveSuggestions(repoDir string, comments []prreview.InlineComment
 }
 
 func applyInlineSuggestion(repoDir string, comment prreview.InlineComment) error {
-	filePath := filepath.Join(repoDir, comment.Path)
-	data, err := os.ReadFile(filePath)
+	if comment.Path == "" || filepath.IsAbs(comment.Path) || !filepath.IsLocal(comment.Path) {
+		return fmt.Errorf("unsafe suggestion path %q", comment.Path)
+	}
+	resolvedRepo, err := filepath.EvalSymlinks(repoDir)
+	if err != nil {
+		return fmt.Errorf("resolve repository root: %w", err)
+	}
+	filePath := filepath.Join(resolvedRepo, comment.Path)
+	resolvedFile, err := filepath.EvalSymlinks(filePath)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(resolvedRepo, resolvedFile)
+	if err != nil || !filepath.IsLocal(rel) {
+		return fmt.Errorf("suggestion path %q escapes repository root", comment.Path)
+	}
+	data, err := os.ReadFile(resolvedFile)
 	if err != nil {
 		return err
 	}
@@ -533,7 +550,7 @@ func applyInlineSuggestion(repoDir string, comment prreview.InlineComment) error
 		newLines = append(newLines, lines[targetIdx+1:]...)
 	}
 
-	return os.WriteFile(filePath, []byte(strings.Join(newLines, "\n")), 0o644)
+	return os.WriteFile(resolvedFile, []byte(strings.Join(newLines, "\n")), 0o644)
 }
 
 func fetchRemotePRFileContents(ctx context.Context, ghClient gh.Client, owner, repo, headRef string, changedFiles []string, changedStatuses map[string]string) (map[string][]byte, bool) {

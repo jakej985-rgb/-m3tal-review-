@@ -254,9 +254,13 @@ func runMultiLangCheckCommand(args []string) error {
 		}
 		totalBytes += int64(len(data))
 		fd := langByPath[f.Path]
+		lang := fd.Language
+		if lang == "" && strings.EqualFold(filepath.Ext(f.Path), ".h") {
+			lang = "C++"
+		}
 		targetFiles = append(targetFiles, analyzers.TargetFile{
 			Path:      f.Path,
-			Language:  fd.Language,
+			Language:  lang,
 			Secondary: fd.SecondaryLanguages,
 			Content:   string(data),
 		})

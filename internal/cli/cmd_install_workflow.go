@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: read
+  checks: write
   pull-requests: write
   issues: write
 
@@ -29,37 +30,43 @@ jobs:
       github.event_name == 'pull_request' ||
       (github.event_name == 'issue_comment' &&
        github.event.issue.pull_request &&
+       github.event.sender.type == 'User' &&
        contains(github.event.comment.body, '@m3tal-review'))
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@f111f3307d8850f501ac008e886eec1fd1932a34 # v5.3.0
         with:
-          go-version: '1.23'
+          go-version: '1.25.0'
           cache: true
 
       - name: Install m3tal-review
         run: |
-          go build -o /usr/local/bin/m3tal-review ./cmd/m3tal-review
+          go install github.com/jakej985-rgb/m3tal-review/cmd/m3tal-review@latest
+          echo "$(go env GOPATH)/bin" >> "${GITHUB_PATH}"
 
       - name: Run Review or Bot Command
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" = "issue_comment" ]; then
+          if [ "${EVENT_NAME}" = "issue_comment" ]; then
             m3tal-review pr-review \
-              --pr="${{ github.event.issue.number }}" \
-              --handle-comment="${{ github.event.comment.body }}" \
+              --pr="${PR_NUMBER}" \
+              --handle-comment="${COMMENT_BODY}" \
               --post-gh
           else
             m3tal-review pr-review \
-              --base="origin/${{ github.base_ref }}" \
-              --pr="${{ github.event.pull_request.number }}" \
+              --base="origin/${BASE_REF}" \
+              --pr="${PR_NUMBER}" \
               --post-gh
           fi
 `

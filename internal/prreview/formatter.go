@@ -56,12 +56,13 @@ type PRReviewReport struct {
 
 // FormatOptions configures report generation.
 type FormatOptions struct {
-	CommentOnly bool
-	RepoRoot    string
-	AppsUsed    []string
-	FailedApps  []string
-	SemanticRan bool
-	Incomplete  bool
+	CommentOnly  bool
+	RepoRoot     string
+	FileContents map[string][]byte
+	AppsUsed     []string
+	FailedApps   []string
+	SemanticRan  bool
+	Incomplete   bool
 }
 
 const SummaryMarkerTag = "<!-- m3tal-review:summary -->"
@@ -80,6 +81,15 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 	}
 
 	readFile := func(path string) ([]byte, error) {
+		if len(opts.FileContents) > 0 {
+			if data, ok := opts.FileContents[path]; ok {
+				return data, nil
+			}
+			if data, ok := opts.FileContents[filepath.ToSlash(path)]; ok {
+				return data, nil
+			}
+			return nil, os.ErrNotExist
+		}
 		if opts.RepoRoot != "" {
 			return os.ReadFile(filepath.Join(opts.RepoRoot, path))
 		}
@@ -155,7 +165,7 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 		// Check if finding maps to a diff line in this PR (pos > 0 guarantees it is within a diff hunk)
 		if isHighSeverity && pos > 0 {
 			// Generate inline comment body with suggestion if possible
-			commentBody, hasSuggestion := buildInlineCommentBody(f, opts.RepoRoot)
+			commentBody, hasSuggestion := buildInlineCommentBody(f, opts.RepoRoot, opts.FileContents)
 			if hasSuggestion {
 				report.SuggestionCount++
 			}
@@ -180,7 +190,7 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 	return report, nil
 }
 
-func buildInlineCommentBody(f review.Finding, repoRoot string) (string, bool) {
+func buildInlineCommentBody(f review.Finding, repoRoot string, fileContents map[string][]byte) (string, bool) {
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "### ⚠️ Finding: `%s`\n", f.Rule)
@@ -203,7 +213,13 @@ func buildInlineCommentBody(f review.Finding, repoRoot string) (string, bool) {
 	fixer := repair.FindFixerForFinding(f)
 	if fixer != nil {
 		var content []byte
-		if repoRoot != "" {
+		if len(fileContents) > 0 {
+			if data, ok := fileContents[f.File]; ok {
+				content = data
+			} else if data, ok := fileContents[filepath.ToSlash(f.File)]; ok {
+				content = data
+			}
+		} else if repoRoot != "" {
 			content, _ = os.ReadFile(filepath.Join(repoRoot, f.File))
 		}
 		if len(content) == 0 && f.Snippet != "" {

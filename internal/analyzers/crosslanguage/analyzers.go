@@ -3,8 +3,10 @@ package crosslanguage
 import (
 	"context"
 
+	"github.com/jakej985-rgb/m3tal-review/internal/analysis/pipeline"
 	"github.com/jakej985-rgb/m3tal-review/internal/analyzers"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/repo"
+	"github.com/jakej985-rgb/m3tal-review/internal/deps"
 	"github.com/jakej985-rgb/m3tal-review/internal/planning"
 	"github.com/jakej985-rgb/m3tal-review/internal/review"
 	"github.com/jakej985-rgb/m3tal-review/protocol"
@@ -38,7 +40,59 @@ func (SecurityAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analy
 	return analyzers.Result{AnalyzerID: "cross-security", Findings: findings}, nil
 }
 
-// RegisterAll registers all cross-language analyzers.
+// DepsAnalyzer runs Go module hygiene and license policy checks.
+type DepsAnalyzer struct{}
+
+func (DepsAnalyzer) Metadata() planning.AnalyzerMetadata {
+	return planning.AnalyzerMetadata{
+		ID: "cross-deps", Name: "Dependency analysis", Kind: planning.KindCrossLanguage,
+		Profiles:     []string{"full", "security"},
+		Capabilities: []string{"dependencies"},
+		Description:  "Manifest pinning, licenses, and vulnerability checks",
+	}
+}
+
+func (DepsAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
+	if req.Root == "" {
+		return analyzers.Result{AnalyzerID: "cross-deps"}, nil
+	}
+	_, findings, err := deps.CheckDependencies(req.Root, deps.CheckOptions{LicensePolicy: deps.LicensePolicy{AllowUnknown: true}})
+	if err != nil {
+		return analyzers.Result{AnalyzerID: "cross-deps"}, err
+	}
+	return analyzers.Result{AnalyzerID: "cross-deps", Findings: findings}, nil
+}
+
+// SemanticGoAnalyzer runs whole-program Go SSA semantic analysis.
+type SemanticGoAnalyzer struct{}
+
+func (SemanticGoAnalyzer) Metadata() planning.AnalyzerMetadata {
+	return planning.AnalyzerMetadata{
+		ID: "semantic-go", Name: "Go semantic analysis", Kind: planning.KindSemantic,
+		Languages:    []string{"Go"},
+		Profiles:     []string{"full", "security"},
+		Capabilities: []string{"flow", "concurrency", "typestate"},
+		Description:  "Whole-program Go SSA flow, concurrency, and typestate engines",
+	}
+}
+
+func (SemanticGoAnalyzer) Analyze(ctx context.Context, req analyzers.Request) (analyzers.Result, error) {
+	if req.Root == "" {
+		return analyzers.Result{AnalyzerID: "semantic-go"}, nil
+	}
+	res, err := pipeline.Run(ctx, pipeline.Options{Dir: req.Root})
+	if err != nil {
+		return analyzers.Result{AnalyzerID: "semantic-go"}, err
+	}
+	if res == nil {
+		return analyzers.Result{AnalyzerID: "semantic-go"}, nil
+	}
+	return analyzers.Result{AnalyzerID: "semantic-go", Findings: review.ReviewFindingsFromAnalysis(res.Findings, req.Root)}, nil
+}
+
+// RegisterAll registers all cross-language and semantic analyzers.
 func RegisterAll(reg *analyzers.Registry) {
 	reg.Register(SecurityAnalyzer{})
+	reg.Register(DepsAnalyzer{})
+	reg.Register(SemanticGoAnalyzer{})
 }

@@ -3,6 +3,7 @@ package analyzers
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -189,6 +190,9 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 
 func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, byLang map[string][]TargetFile, fwRoots map[string][]string) []TargetFile {
 	if len(meta.Languages) == 0 {
+		if meta.Kind == planning.KindInfrastructure {
+			return filterInfraFiles(meta.ID, all)
+		}
 		return all
 	}
 	var roots []string
@@ -225,4 +229,31 @@ func matchesAnyRoot(filePath string, roots []string) bool {
 		}
 	}
 	return false
+}
+
+func filterInfraFiles(id string, all []TargetFile) []TargetFile {
+	var out []TargetFile
+	for _, f := range all {
+		lower := strings.ToLower(filepath.ToSlash(f.Path))
+		base := filepath.Base(lower)
+		switch id {
+		case "infra-docker":
+			if base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") ||
+				base == ".dockerignore" ||
+				strings.Contains(base, "compose") && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")) {
+				out = append(out, f)
+			}
+		case "infra-gha":
+			if strings.HasPrefix(lower, ".github/workflows/") && (strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml")) {
+				out = append(out, f)
+			}
+		case "infra-terraform":
+			if strings.HasSuffix(lower, ".tf") || strings.HasSuffix(lower, ".tfvars") {
+				out = append(out, f)
+			}
+		default:
+			out = append(out, f)
+		}
+	}
+	return out
 }

@@ -51,8 +51,12 @@ jobs:
       - name: Benchmark smoke
         run: go test ./internal/review/ -run XXX -bench . -benchtime 10x
 
-      - name: Build binary
-        run: go build -v ./cmd/m3tal-review
+      - name: Build binaries
+        run: |
+          go build -v ./cmd/m3tal-review
+          for cmd in m3tal-review-cpp m3tal-review-dart m3tal-review-go m3tal-review-jvm m3tal-review-python m3tal-review-repo m3tal-review-rust m3tal-review-shell m3tal-review-ts; do
+            go build -v "./cmd/${cmd}"
+          done
 
   fixtures:
     # Fast analyzer fixture suite (testdata/fixtures). Runs separately so it

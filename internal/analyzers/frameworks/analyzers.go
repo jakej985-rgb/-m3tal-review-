@@ -90,8 +90,48 @@ func (ReactAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzer
 	return analyzers.Result{AnalyzerID: "fw-react", Findings: findings}, nil
 }
 
+// AndroidAnalyzer checks Android manifest security configurations.
+type AndroidAnalyzer struct{}
+
+func (AndroidAnalyzer) Metadata() planning.AnalyzerMetadata {
+	return planning.AnalyzerMetadata{
+		ID: "fw-android", Name: "Android analysis", Kind: planning.KindFramework,
+		Frameworks: []string{"Android"}, Languages: []string{"Java", "Kotlin"},
+		Capabilities: []string{"framework"},
+		Description:  "Android manifest and signing rules",
+	}
+}
+
+func (AndroidAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
+	var findings []review.Finding
+	for _, f := range req.Files {
+		if !strings.HasSuffix(strings.ToLower(f.Path), "androidmanifest.xml") {
+			continue
+		}
+		lines := strings.Split(f.Content, "\n")
+		for idx, line := range lines {
+			if strings.Contains(line, `android:debuggable="true"`) {
+				findings = append(findings, review.Finding{
+					Rule: "android/security/debuggable-app", Category: "security", Severity: "high", Confidence: "high",
+					File: f.Path, Line: idx + 1, Message: "AndroidManifest.xml sets android:debuggable=\"true\"",
+					Snippet: strings.TrimSpace(line), Remediation: "Remove android:debuggable=\"true\" from release manifests.",
+				})
+			}
+			if strings.Contains(line, `android:usesCleartextTraffic="true"`) {
+				findings = append(findings, review.Finding{
+					Rule: "android/security/cleartext-traffic", Category: "security", Severity: "high", Confidence: "high",
+					File: f.Path, Line: idx + 1, Message: "AndroidManifest.xml enables cleartext HTTP traffic",
+					Snippet: strings.TrimSpace(line), Remediation: "Set android:usesCleartextTraffic=\"false\" and enforce HTTPS.",
+				})
+			}
+		}
+	}
+	return analyzers.Result{AnalyzerID: "fw-android", Findings: findings}, nil
+}
+
 // RegisterAll registers all framework analyzers.
 func RegisterAll(reg *analyzers.Registry) {
 	reg.Register(FlutterAnalyzer{})
 	reg.Register(ReactAnalyzer{})
+	reg.Register(AndroidAnalyzer{})
 }

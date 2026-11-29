@@ -123,7 +123,7 @@ You can interact with m3tal-review by mentioning **@m3tal-review** in PR comment
 - **` + "`@m3tal-review fix`" + `** — Synthesizes deterministic repair patches for auto-fixable findings in this PR.
 - **` + "`@m3tal-review explain <rule>`" + `** — Explains a specific rule with rationale and remediation examples.
 - **` + "`@m3tal-review ignore <rule>`" + `** — Shows inline and config suppression snippets for a rule.
-- **` + "`@m3tal-review resolve`" + `** — Acknowledges review status and marks threads resolved.
+- **` + "`@m3tal-review resolve`" + `** — Acknowledges review status in a PR comment.
 - **` + "`@m3tal-review help`" + `** — Displays this command help message.
 
 <sub>Powered by m3tal-review deterministic offline engine.</sub>`

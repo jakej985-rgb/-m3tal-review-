@@ -117,10 +117,11 @@ func (App) Run(in protocol.Input) protocol.Output {
 			return addedSet == nil || addedSet[line]
 		}
 		lines := strings.Split(f.Content, "\n")
-		isWorkflow := strings.HasSuffix(f.Path, ".yml") || strings.HasSuffix(f.Path, ".yaml")
+		lowerPath := strings.ToLower(f.Path)
+		isWorkflow := strings.HasSuffix(lowerPath, ".yml") || strings.HasSuffix(lowerPath, ".yaml")
 		isShell := false
 		for _, ext := range m.Extensions {
-			if strings.HasSuffix(f.Path, ext) {
+			if strings.HasSuffix(lowerPath, strings.ToLower(ext)) {
 				isShell = true
 				break
 			}

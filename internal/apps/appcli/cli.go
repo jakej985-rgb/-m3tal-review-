@@ -109,13 +109,20 @@ func runStandalone(app App, desc protocol.DescribeResult, targets []string, form
 
 	var files []protocol.File
 	for _, t := range targets {
-		clean := strings.TrimSuffix(t, "/...")
+		clean := strings.TrimSuffix(strings.TrimSuffix(t, "/..."), `\...`)
 		if clean == "" {
 			clean = "."
 		}
+		resolvedRoot, rootErr := filepath.EvalSymlinks(clean)
 		err := filepath.WalkDir(clean, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if d.IsDir() {
 				switch d.Name() {
@@ -123,6 +130,13 @@ func runStandalone(app App, desc protocol.DescribeResult, targets []string, form
 					return filepath.SkipDir
 				}
 				return nil
+			}
+			if rootErr == nil {
+				if resolvedFile, symErr := filepath.EvalSymlinks(p); symErr != nil {
+					return nil
+				} else if rel, relErr := filepath.Rel(resolvedRoot, resolvedFile); relErr != nil || !filepath.IsLocal(rel) {
+					return nil
+				}
 			}
 			ext := strings.ToLower(filepath.Ext(p))
 			if !extSet[ext] && !matchesAny(filepath.ToSlash(p), desc.FilePatterns) {

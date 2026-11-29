@@ -168,23 +168,28 @@ func (c *RESTClient) GetFileContent(ctx context.Context, owner, repo, path, ref 
 }
 
 func (c *RESTClient) FindSummaryComment(ctx context.Context, owner, repo string, prNumber int) (int64, error) {
-	endpoint := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=100", owner, repo, prNumber)
-	raw, err := c.doRequest(ctx, http.MethodGet, endpoint, nil, nil)
-	if err != nil {
-		return 0, err
-	}
+	for page := 1; page <= 20; page++ {
+		endpoint := fmt.Sprintf("/repos/%s/%s/issues/%d/comments?per_page=100&page=%d", owner, repo, prNumber, page)
+		raw, err := c.doRequest(ctx, http.MethodGet, endpoint, nil, nil)
+		if err != nil {
+			return 0, err
+		}
 
-	var comments []struct {
-		ID   int64  `json:"id"`
-		Body string `json:"body"`
-	}
-	if err := json.Unmarshal(raw, &comments); err != nil {
-		return 0, fmt.Errorf("unmarshal comments: %w", err)
-	}
+		var comments []struct {
+			ID   int64  `json:"id"`
+			Body string `json:"body"`
+		}
+		if err := json.Unmarshal(raw, &comments); err != nil {
+			return 0, fmt.Errorf("unmarshal comments: %w", err)
+		}
 
-	for _, cm := range comments {
-		if strings.Contains(cm.Body, prreview.SummaryMarkerTag) {
-			return cm.ID, nil
+		for _, cm := range comments {
+			if strings.Contains(cm.Body, prreview.SummaryMarkerTag) {
+				return cm.ID, nil
+			}
+		}
+		if len(comments) < 100 {
+			break
 		}
 	}
 	return 0, nil
@@ -208,9 +213,13 @@ func (c *RESTClient) SubmitReview(ctx context.Context, owner, repo string, prNum
 	// First, update or create the top-level summary comment in-place
 	commentID, err := c.FindSummaryComment(ctx, owner, repo, prNumber)
 	if err == nil && commentID > 0 {
-		_ = c.UpdateComment(ctx, owner, repo, commentID, report.SummaryMarkdown)
+		if err := c.UpdateComment(ctx, owner, repo, commentID, report.SummaryMarkdown); err != nil {
+			return fmt.Errorf("update summary comment: %w", err)
+		}
 	} else {
-		_ = c.CreateComment(ctx, owner, repo, prNumber, report.SummaryMarkdown)
+		if err := c.CreateComment(ctx, owner, repo, prNumber, report.SummaryMarkdown); err != nil {
+			return fmt.Errorf("create summary comment: %w", err)
+		}
 	}
 
 	// Prepare inline review comments
@@ -247,11 +256,17 @@ func (c *RESTClient) SubmitReview(ctx context.Context, owner, repo string, prNum
 
 	endpoint := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", owner, repo, prNumber)
 	_, err = c.doRequest(ctx, http.MethodPost, endpoint, reviewPayload, nil)
-	if err != nil && report.Verdict != prreview.VerdictComment && (strings.Contains(err.Error(), "own pull request") || strings.Contains(err.Error(), "Unprocessable Entity")) {
-		// GitHub prevents PR authors from submitting REQUEST_CHANGES / APPROVE on their own PR.
-		// Fallback to COMMENT event so inline comments and verdict still post successfully.
-		reviewPayload["event"] = string(prreview.VerdictComment)
-		_, err = c.doRequest(ctx, http.MethodPost, endpoint, reviewPayload, nil)
+	if err != nil && (strings.Contains(err.Error(), "own pull request") || strings.Contains(err.Error(), "Unprocessable Entity")) {
+		// GitHub prevents PR authors from submitting REQUEST_CHANGES/APPROVE on their own PR,
+		// or rejects unmapped inline comment lines with 422. Fallback to COMMENT without invalid inline comments.
+		if report.Verdict != prreview.VerdictComment {
+			reviewPayload["event"] = string(prreview.VerdictComment)
+			_, err = c.doRequest(ctx, http.MethodPost, endpoint, reviewPayload, nil)
+		}
+		if err != nil && len(apiComments) > 0 && strings.Contains(err.Error(), "Unprocessable Entity") {
+			delete(reviewPayload, "comments")
+			_, err = c.doRequest(ctx, http.MethodPost, endpoint, reviewPayload, nil)
+		}
 	}
 	return err
 }
@@ -297,9 +312,16 @@ func buildCheckRunPayload(headSHA string, report *prreview.PRReviewReport) map[s
 		}
 	}
 
+	summary := report.SummaryMarkdown
+	const maxCheckRunSummary = 65535
+	if len(summary) > maxCheckRunSummary {
+		const truncNote = "\n\n... (truncated to GitHub Check Run 65,535-character limit)"
+		summary = summary[:maxCheckRunSummary-len(truncNote)] + truncNote
+	}
+
 	output := map[string]any{
 		"title":   fmt.Sprintf("m3tal-review: Grade %s (%d/100) — %d finding(s)", report.Grade.Grade, report.Grade.Score, report.TotalFindings),
-		"summary": report.SummaryMarkdown,
+		"summary": summary,
 	}
 	if len(annotations) > 0 {
 		output["annotations"] = annotations
@@ -399,47 +421,68 @@ func (c *GHCLIClient) GetFileContent(ctx context.Context, owner, repo, path, ref
 }
 
 func (c *GHCLIClient) FindSummaryComment(ctx context.Context, owner, repo string, prNumber int) (int64, error) {
-	endpoint := fmt.Sprintf("repos/%s/%s/issues/%d/comments?per_page=100", owner, repo, prNumber)
-	out, err := c.runGH(ctx, "api", endpoint)
-	if err != nil {
-		return 0, err
-	}
+	for page := 1; page <= 20; page++ {
+		endpoint := fmt.Sprintf("repos/%s/%s/issues/%d/comments?per_page=100&page=%d", owner, repo, prNumber, page)
+		out, err := c.runGH(ctx, "api", endpoint)
+		if err != nil {
+			return 0, err
+		}
 
-	var comments []struct {
-		ID   int64  `json:"id"`
-		Body string `json:"body"`
-	}
-	if err := json.Unmarshal([]byte(out), &comments); err != nil {
-		return 0, err
-	}
+		var comments []struct {
+			ID   int64  `json:"id"`
+			Body string `json:"body"`
+		}
+		if err := json.Unmarshal([]byte(out), &comments); err != nil {
+			return 0, err
+		}
 
-	for _, cm := range comments {
-		if strings.Contains(cm.Body, prreview.SummaryMarkerTag) {
-			return cm.ID, nil
+		for _, cm := range comments {
+			if strings.Contains(cm.Body, prreview.SummaryMarkerTag) {
+				return cm.ID, nil
+			}
+		}
+		if len(comments) < 100 {
+			break
 		}
 	}
 	return 0, nil
 }
 
+func (c *GHCLIClient) runGHInput(ctx context.Context, payload any, args ...string) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("gh %s: %s (%w)", strings.Join(args, " "), strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
 func (c *GHCLIClient) UpdateComment(ctx context.Context, owner, repo string, commentID int64, body string) error {
 	endpoint := fmt.Sprintf("repos/%s/%s/issues/comments/%d", owner, repo, commentID)
-	_, err := c.runGH(ctx, "api", "-X", "PATCH", endpoint, "-f", "body="+body)
-	return err
+	return c.runGHInput(ctx, map[string]string{"body": body}, "api", "-X", "PATCH", endpoint, "--input", "-")
 }
 
 func (c *GHCLIClient) CreateComment(ctx context.Context, owner, repo string, prNumber int, body string) error {
 	endpoint := fmt.Sprintf("repos/%s/%s/issues/%d/comments", owner, repo, prNumber)
-	_, err := c.runGH(ctx, "api", "-X", "POST", endpoint, "-f", "body="+body)
-	return err
+	return c.runGHInput(ctx, map[string]string{"body": body}, "api", "-X", "POST", endpoint, "--input", "-")
 }
 
 func (c *GHCLIClient) SubmitReview(ctx context.Context, owner, repo string, prNumber int, headSHA string, report *prreview.PRReviewReport) error {
 	// Update or create summary comment
 	commentID, err := c.FindSummaryComment(ctx, owner, repo, prNumber)
 	if err == nil && commentID > 0 {
-		_ = c.UpdateComment(ctx, owner, repo, commentID, report.SummaryMarkdown)
+		if err := c.UpdateComment(ctx, owner, repo, commentID, report.SummaryMarkdown); err != nil {
+			return fmt.Errorf("update summary comment: %w", err)
+		}
 	} else {
-		_ = c.CreateComment(ctx, owner, repo, prNumber, report.SummaryMarkdown)
+		if err := c.CreateComment(ctx, owner, repo, prNumber, report.SummaryMarkdown); err != nil {
+			return fmt.Errorf("create summary comment: %w", err)
+		}
 	}
 
 	// If there are inline comments, prepare review payload for `gh api`
@@ -482,12 +525,18 @@ func (c *GHCLIClient) SubmitReview(ctx context.Context, owner, repo string, prNu
 	cmd.Stdin = bytes.NewReader(data)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		if report.Verdict != prreview.VerdictComment && (strings.Contains(string(out), "own pull request") || strings.Contains(string(out), "Unprocessable Entity")) {
-			reviewPayload["event"] = string(prreview.VerdictComment)
-			if retryData, retryErr := json.Marshal(reviewPayload); retryErr == nil {
-				retryCmd := exec.CommandContext(ctx, "gh", "api", "-X", "POST", endpoint, "--input", "-")
-				retryCmd.Stdin = bytes.NewReader(retryData)
-				if _, retryErr := retryCmd.CombinedOutput(); retryErr == nil {
+		if strings.Contains(string(out), "own pull request") || strings.Contains(string(out), "Unprocessable Entity") {
+			if report.Verdict != prreview.VerdictComment {
+				reviewPayload["event"] = string(prreview.VerdictComment)
+				if retryErr := c.runGHInput(ctx, reviewPayload, "api", "-X", "POST", endpoint, "--input", "-"); retryErr == nil {
+					return nil
+				} else {
+					out = []byte(retryErr.Error())
+				}
+			}
+			if len(apiComments) > 0 && strings.Contains(string(out), "Unprocessable Entity") {
+				delete(reviewPayload, "comments")
+				if retryErr := c.runGHInput(ctx, reviewPayload, "api", "-X", "POST", endpoint, "--input", "-"); retryErr == nil {
 					return nil
 				}
 			}

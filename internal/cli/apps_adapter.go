@@ -133,6 +133,19 @@ func collectAppOutputs(rep apps.RunReport, only, skip []string, addedByFile map[
 			msg = fmt.Sprintf("%s failed: %v", ar.App.Name, ar.Err)
 			errText = ar.Err.Error()
 			fmt.Fprintln(os.Stderr, msg)
+		} else {
+			for _, d := range ar.Output.Diagnostics {
+				if strings.EqualFold(d.Level, "error") {
+					status = "failed"
+					incomplete = true
+					if errText == "" {
+						errText = d.Message
+					}
+					msg = fmt.Sprintf("%s incomplete: %s", ar.App.Name, d.Message)
+					fmt.Fprintln(os.Stderr, msg)
+					break
+				}
+			}
 		}
 		checks = append(checks, review.CheckResult{
 			Name:    "app:" + ar.App.Name,

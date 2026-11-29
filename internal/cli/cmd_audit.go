@@ -404,14 +404,23 @@ func runAuditCommand(commandArgs []string) error {
 		vulnFindings, err := vulnscan.Run(repositoryRoot)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: vulnerability scan failed: %s\n", displayText(err.Error()))
-		} else if vulnFindings != nil {
-			if ruleAllowed(options.Only, options.Skip, "dependency-cve") {
-				findings = append(findings, vulnFindings...)
+			frameworkChecks = append(frameworkChecks, review.CheckResult{
+				Name:    "vuln-scan",
+				Status:  "failed",
+				Message: err.Error(),
+			})
+		}
+		for _, vf := range vulnFindings {
+			if ruleAllowed(options.Only, options.Skip, vf.Rule) {
+				findings = append(findings, vf)
 			}
 		}
 	}
 	if options.CheckDeps {
-		policyConfig, _ := review.ReadLicensePolicyConfig(repositoryRoot, true)
+		policyConfig, err := review.ReadLicensePolicyConfig(repositoryRoot, true)
+		if err != nil {
+			return fmt.Errorf("read license policy: %w", err)
+		}
 		licensePolicy := deps.LicensePolicy{AllowUnknown: false}
 		if policyConfig != nil {
 			licensePolicy.Allow = policyConfig.Allow

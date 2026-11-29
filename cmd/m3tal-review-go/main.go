@@ -92,19 +92,33 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func runStandalone(targets []string, format string, stdout, stderr io.Writer) int {
 	var files []protocol.File
 	for _, t := range targets {
-		clean := strings.TrimSuffix(t, "/...")
+		clean := strings.TrimSuffix(strings.TrimSuffix(t, "/..."), `\...`)
 		if clean == "" || clean == "." {
 			clean = "."
 		}
+		resolvedRoot, rootErr := filepath.EvalSymlinks(clean)
 		err := filepath.WalkDir(clean, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
+			}
+			if d.Type()&os.ModeSymlink != 0 {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
 			if d.IsDir() {
 				if d.Name() == ".git" || d.Name() == "vendor" {
 					return filepath.SkipDir
 				}
 				return nil
+			}
+			if rootErr == nil {
+				if resolvedFile, symErr := filepath.EvalSymlinks(p); symErr != nil {
+					return nil
+				} else if rel, relErr := filepath.Rel(resolvedRoot, resolvedFile); relErr != nil || !filepath.IsLocal(rel) {
+					return nil
+				}
 			}
 			if filepath.Ext(p) != ".go" {
 				return nil

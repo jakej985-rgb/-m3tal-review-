@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -114,13 +115,20 @@ func analyzeWithClippy(repoRoot string, cfg map[string]any, files []protocol.Fil
 	cmd.Env = isolatedToolEnv("CARGO_HOME", "RUSTUP_HOME")
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	_ = cmd.Run()
+	runErr := cmd.Run()
 
 	if stdout.Len() == 0 {
+		if runErr != nil {
+			return nil, &protocol.Diagnostic{
+				Level:   "warning",
+				Message: fmt.Sprintf("cargo clippy exited without output: %v", runErr),
+			}
+		}
 		return nil, nil
 	}
 	var out []protocol.Finding
 	scanner := bufio.NewScanner(&stdout)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 	for scanner.Scan() {
 		var msg clippyMessage
 		if err := json.Unmarshal(scanner.Bytes(), &msg); err != nil || msg.Reason != "compiler-message" || msg.Message == nil {

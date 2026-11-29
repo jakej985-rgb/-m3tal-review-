@@ -76,7 +76,11 @@ func runProcess(ctx context.Context, binPath string, args []string, stdinData []
 }
 
 func sanitizedEnv() []string {
-	keep := []string{"PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC"}
+	keep := []string{
+		"PATH", "PATHEXT", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+		"GOPATH", "GOMODCACHE", "GOCACHE",
+		"TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC",
+	}
 	var env []string
 	for _, k := range keep {
 		if v, ok := os.LookupEnv(k); ok {

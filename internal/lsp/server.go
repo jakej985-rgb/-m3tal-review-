@@ -124,13 +124,17 @@ func readLSPMessage(reader *bufio.Reader) (*LSPMessage, error) {
 		if strings.HasPrefix(line, "Content-Length:") {
 			parts := strings.SplitN(line, ":", 2)
 			if len(parts) == 2 {
-				contentLength, _ = strconv.Atoi(strings.TrimSpace(parts[1]))
+				n, convErr := strconv.Atoi(strings.TrimSpace(parts[1]))
+				if convErr != nil || n <= 0 || n > 64*1024*1024 {
+					return nil, fmt.Errorf("invalid Content-Length header")
+				}
+				contentLength = n
 			}
 		}
 	}
 
-	if contentLength == 0 {
-		return nil, fmt.Errorf("missing or zero Content-Length header")
+	if contentLength <= 0 {
+		return nil, fmt.Errorf("missing or invalid Content-Length header")
 	}
 
 	payload := make([]byte, contentLength)
@@ -245,6 +249,20 @@ func (s *LSPServer) handleMessage(msg *LSPMessage) error {
 		}
 		return nil
 
+	case "textDocument/didClose":
+		var params struct {
+			TextDocument struct {
+				URI string `json:"uri"`
+			} `json:"textDocument"`
+		}
+		if err := json.Unmarshal(msg.Params, &params); err == nil && params.TextDocument.URI != "" {
+			s.mu.Lock()
+			delete(s.documents, params.TextDocument.URI)
+			delete(s.lastReport, params.TextDocument.URI)
+			s.mu.Unlock()
+		}
+		return nil
+
 	case "textDocument/codeAction":
 		var params struct {
 			TextDocument struct {
@@ -255,7 +273,11 @@ func (s *LSPServer) handleMessage(msg *LSPMessage) error {
 			} `json:"context"`
 		}
 		if err := json.Unmarshal(msg.Params, &params); err != nil {
-			return nil
+			return s.send(LSPMessage{
+				JSONRPC: "2.0",
+				ID:      msg.ID,
+				Error:   &LSPError{Code: -32602, Message: fmt.Sprintf("invalid codeAction params: %v", err)},
+			})
 		}
 
 		actions := s.generateCodeActions(params.TextDocument.URI, params.Context.Diagnostics)
