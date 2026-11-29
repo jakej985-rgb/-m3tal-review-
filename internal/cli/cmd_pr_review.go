@@ -213,8 +213,8 @@ func runPRReview(args []string) error {
 	}
 
 	var remoteFileContents map[string][]byte
+	remoteDownloadIncomplete := false
 	if usedRemoteDiff {
-		remoteFileContents = make(map[string][]byte, len(changedFiles))
 		headRef := ""
 		if prMeta != nil {
 			headRef = prMeta.HeadSHA
@@ -222,30 +222,23 @@ func runPRReview(args []string) error {
 				headRef = prMeta.HeadRef
 			}
 		}
-		if headRef != "" && owner != "" && repo != "" {
-			for _, p := range changedFiles {
-				if changedStatuses[p] == "D" {
-					continue
-				}
-				if data, err := ghClient.GetFileContent(ctx, owner, repo, p, headRef); err == nil {
-					remoteFileContents[p] = data
-				}
-			}
-		}
+		remoteFileContents, remoteDownloadIncomplete = fetchRemotePRFileContents(ctx, ghClient, owner, repo, headRef, changedFiles, changedStatuses)
 	}
 
 	// Run review-app/1 language & repo apps using matching local or PR-head file contents.
 	var appFindings []review.Finding
 	var appsUsed, failedApps []string
-	appIncomplete := false
+	appIncomplete := remoteDownloadIncomplete
 	revOpts := reviewOptions{Base: baseRef, NoApps: opts.NoApps, FileContents: remoteFileContents}
 	if !opts.NoApps && shouldRunApps(repositoryRoot, revOpts) {
-		if usedRemoteDiff && len(remoteFileContents) == 0 {
+		if usedRemoteDiff && remoteDownloadIncomplete && len(remoteFileContents) == 0 {
 			appIncomplete = true
 		} else {
 			var appRuns []review.AppRun
+			var runIncomplete bool
 			var appErr error
-			appFindings, _, _, appRuns, _, appIncomplete, appErr = runAppsForReview(repositoryRoot, revOpts, diff, changedFiles, changedStatuses)
+			appFindings, _, _, appRuns, _, runIncomplete, appErr = runAppsForReview(repositoryRoot, revOpts, diff, changedFiles, changedStatuses)
+			appIncomplete = appIncomplete || runIncomplete
 			if appErr != nil {
 				appIncomplete = true
 				fmt.Fprintf(os.Stderr, "⚠️ Warning: review-app/1 execution incomplete: %v\n", appErr)
@@ -537,4 +530,26 @@ func applyInlineSuggestion(repoDir string, comment prreview.InlineComment) error
 	}
 
 	return os.WriteFile(filePath, []byte(strings.Join(newLines, "\n")), 0o644)
+}
+
+func fetchRemotePRFileContents(ctx context.Context, ghClient gh.Client, owner, repo, headRef string, changedFiles []string, changedStatuses map[string]string) (map[string][]byte, bool) {
+	contents := make(map[string][]byte, len(changedFiles))
+	incomplete := false
+	for _, p := range changedFiles {
+		if changedStatuses[p] == "D" {
+			continue
+		}
+		if headRef == "" || owner == "" || repo == "" {
+			incomplete = true
+			continue
+		}
+		data, err := ghClient.GetFileContent(ctx, owner, repo, p, headRef)
+		if err != nil {
+			incomplete = true
+			fmt.Fprintf(os.Stderr, "⚠️ Warning: could not fetch PR head content for %s: %v\n", p, err)
+			continue
+		}
+		contents[p] = data
+	}
+	return contents, incomplete
 }
