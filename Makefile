@@ -1,9 +1,15 @@
-.PHONY: build test vet fmt bench bench-audit bench-jobs lint check release checksums sbom verify-reproducible clean audit audit-sec audit-slop
+.PHONY: build build-apps test vet fmt bench bench-audit bench-jobs lint check release release-all checksums sbom verify-reproducible clean audit audit-sec audit-slop
 
 BUILD_FLAGS = -trimpath -ldflags="-s -w -buildid="
+APP_CMDS = m3tal-review-cpp m3tal-review-go m3tal-review-jvm m3tal-review-python m3tal-review-repo m3tal-review-rust m3tal-review-shell m3tal-review-ts
 
 build:
 	CGO_ENABLED=0 go build $(BUILD_FLAGS) -o m3tal-review ./cmd/m3tal-review
+
+build-apps:
+	@for cmd in $(APP_CMDS); do \
+		CGO_ENABLED=0 go build $(BUILD_FLAGS) -o $$cmd ./cmd/$$cmd; \
+	done
 
 test:
 	go test -race ./...
@@ -55,8 +61,17 @@ release: clean
 	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
 		go build $(BUILD_FLAGS) -o dist/m3tal-review-windows-amd64.exe ./cmd/m3tal-review
 
-checksums: release
-	cd dist && sha256sum m3tal-review-* > checksums.txt
+release-all: release
+	@for cmd in $(APP_CMDS); do \
+		CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(BUILD_FLAGS) -o dist/$$cmd-linux-amd64 ./cmd/$$cmd; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(BUILD_FLAGS) -o dist/$$cmd-linux-arm64 ./cmd/$$cmd; \
+		CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build $(BUILD_FLAGS) -o dist/$$cmd-darwin-amd64 ./cmd/$$cmd; \
+		CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build $(BUILD_FLAGS) -o dist/$$cmd-darwin-arm64 ./cmd/$$cmd; \
+		CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build $(BUILD_FLAGS) -o dist/$$cmd-windows-amd64.exe ./cmd/$$cmd; \
+	done
+
+checksums:
+	cd dist && sha256sum m3tal-review* > checksums.txt
 
 sbom:
 	mkdir -p dist

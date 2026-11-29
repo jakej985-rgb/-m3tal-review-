@@ -1,0 +1,38 @@
+name: Setup m3tal-review
+description: Builds and installs m3tal-review and all review-app/1 language binaries onto PATH.
+
+inputs:
+  go-version:
+    description: Go version to set up
+    required: false
+    default: '1.25.0'
+  source-dir:
+    description: Path to m3tal-review repository root
+    required: false
+    default: '.'
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@f111f3307d8850f501ac008e886eec1fd1932a34 # v5.3.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: true
+
+    - name: Build m3tal-review and review-app/1 binaries
+      shell: bash
+      env:
+        SOURCE_DIR: ${{ inputs.source-dir }}
+      run: |
+        set -euo pipefail
+        BIN_DIR="${RUNNER_TEMP}/m3tal-review-bin"
+        mkdir -p "${BIN_DIR}"
+        FLAGS='-trimpath -ldflags=-s -ldflags=-w'
+        (
+          cd "${SOURCE_DIR}"
+          for cmd in m3tal-review m3tal-review-cpp m3tal-review-go m3tal-review-jvm m3tal-review-python m3tal-review-repo m3tal-review-rust m3tal-review-shell m3tal-review-ts; do
+            CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -buildid=" -o "${BIN_DIR}/${cmd}" "./cmd/${cmd}"
+          done
+        )
+        echo "${BIN_DIR}" >> "${GITHUB_PATH}"

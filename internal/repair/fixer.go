@@ -33,6 +33,8 @@ func AllowlistedFixers() []Fixer {
 		TouchTargetFixer{},
 		AgentSpecFixer{},
 		SemanticsActionFixer{},
+		ShellUnquotedVarFixer{},
+		GHAMissingPermissionsFixer{},
 	}
 }
 
@@ -107,7 +109,7 @@ func (RedundantBoolFixer) Name() string {
 
 func (RedundantBoolFixer) CanFix(f review.Finding) bool {
 	msg := strings.ToLower(f.Message)
-	return strings.Contains(msg, "redundant boolean")
+	return strings.Contains(msg, "redundant boolean") || strings.Contains(f.Rule, "redundant-bool")
 }
 
 // maskLine blanks string literals and // comments in a single line,

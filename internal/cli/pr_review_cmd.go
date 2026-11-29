@@ -27,6 +27,9 @@ type prReviewOptions struct {
 	CommentOnly   bool
 	OutputFile    string
 	HandleComment string
+	Semantic      bool
+	NoSemantic    bool
+	NoApps        bool
 }
 
 func parsePRReviewOptions(args []string) (prReviewOptions, error) {
@@ -72,6 +75,12 @@ func parsePRReviewOptions(args []string) (prReviewOptions, error) {
 			opts.PostGH = true
 		case arg == "--comment-only":
 			opts.CommentOnly = true
+		case arg == "--semantic":
+			opts.Semantic = true
+		case arg == "--no-semantic":
+			opts.NoSemantic = true
+		case arg == "--no-apps":
+			opts.NoApps = true
 		case arg == "--output", arg == "-o":
 			if i+1 >= len(args) {
 				return opts, fmt.Errorf("--output requires a file path")
@@ -174,16 +183,73 @@ func runPRReview(args []string) error {
 		return fmt.Errorf("parse diff: %w", err)
 	}
 
+	// Collect changed files and statuses from parsed diff for review-app/1 routing.
+	var changedFiles []string
+	changedStatuses := make(map[string]string, len(fileDiffs))
+	for _, fd := range fileDiffs {
+		p := fd.NewPath
+		status := "M"
+		if p == "" || p == "/dev/null" {
+			p = fd.OldPath
+			status = "D"
+		} else if fd.OldPath == "" || fd.OldPath == "/dev/null" {
+			status = "A"
+		}
+		if p != "" {
+			changedFiles = append(changedFiles, p)
+			changedStatuses[p] = status
+		}
+	}
+
+	// Run review-app/1 language & repo apps when discovered.
+	var appFindings []review.Finding
+	var appsUsed, failedApps []string
+	revOpts := reviewOptions{Base: baseRef, NoApps: opts.NoApps}
+	if !opts.NoApps && shouldRunApps(repositoryRoot, revOpts) {
+		var appRuns []review.AppRun
+		var appErr error
+		appFindings, _, _, appRuns, _, _, appErr = runAppsForReview(repositoryRoot, revOpts, diff, changedFiles, changedStatuses)
+		if appErr != nil {
+			fmt.Fprintf(os.Stderr, "⚠️ Warning: review-app/1 execution incomplete: %v\n", appErr)
+		}
+		for _, ar := range appRuns {
+			if ar.ExitCode != 0 || ar.Error != "" {
+				failedApps = append(failedApps, ar.Name)
+			} else {
+				appsUsed = append(appsUsed, ar.Name)
+			}
+		}
+	}
+
 	// Run deterministic rule checks
 	rules := defaultRulesWithOptions(repositoryRoot, false)
 	engine := review.NewEngine(rules...)
-	findings := engine.Run(diff)
+	findings := dedupeAppAndLegacyFindings(engine.Run(diff), appFindings)
+
+	// Run Go SSA semantic analyzers when explicitly requested via --semantic.
+	semanticRan := false
+	if opts.Semantic && !opts.NoSemantic {
+		semCLI := semanticCLIOptions{Enabled: true, Timeout: 90 * time.Second, Depth: "standard"}
+		semFindings, _, _ := runSemanticPipeline(RunnerConfig{
+			Context:        ctx,
+			RepositoryRoot: repositoryRoot,
+			Semantic:       semCLI.pipelineOptions(repositoryRoot),
+		})
+		if len(semFindings) > 0 {
+			findings = append(findings, semFindings...)
+		}
+		semanticRan = true
+	}
+
 	findings = review.ApplyFindingFilters(diff, findings, repositoryRoot, baseRef != "")
 
 	// Generate AI-like PR Review
 	formatOpts := prreview.FormatOptions{
 		CommentOnly: opts.CommentOnly,
 		RepoRoot:    repositoryRoot,
+		AppsUsed:    appsUsed,
+		FailedApps:  failedApps,
+		SemanticRan: semanticRan,
 	}
 
 	report, err := prreview.GeneratePRReview(findings, fileDiffs, formatOpts)
@@ -230,6 +296,11 @@ func runPRReview(args []string) error {
 		fmt.Printf("Submitting review to GitHub %s/%s PR #%d...\n", owner, repo, prNum)
 		if err := ghClient.SubmitReview(ctx, owner, repo, prNum, headSHA, report); err != nil {
 			return fmt.Errorf("submit github review: %w", err)
+		}
+		if headSHA != "" {
+			if err := ghClient.CreateCheckRun(ctx, owner, repo, headSHA, report); err != nil {
+				fmt.Fprintf(os.Stderr, "⚠️ Warning: could not publish GitHub Check Run (ensure checks: write permission is granted): %v\n", err)
+			}
 		}
 		fmt.Printf("✅ Successfully submitted review to GitHub PR #%d (%s, Grade: %s).\n",
 			prNum, report.Verdict, report.Grade.Grade)

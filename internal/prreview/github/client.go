@@ -20,6 +20,7 @@ type Client interface {
 	GetPRMetadata(ctx context.Context, owner, repo string, prNumber int) (*PRMetadata, error)
 	GetPRDiff(ctx context.Context, owner, repo string, prNumber int) (string, error)
 	SubmitReview(ctx context.Context, owner, repo string, prNumber int, headSHA string, report *prreview.PRReviewReport) error
+	CreateCheckRun(ctx context.Context, owner, repo, headSHA string, report *prreview.PRReviewReport) error
 	FindSummaryComment(ctx context.Context, owner, repo string, prNumber int) (int64, error)
 	UpdateComment(ctx context.Context, owner, repo string, commentID int64, body string) error
 	CreateComment(ctx context.Context, owner, repo string, prNumber int, body string) error
@@ -230,6 +231,74 @@ func (c *RESTClient) SubmitReview(ctx context.Context, owner, repo string, prNum
 	return err
 }
 
+func buildCheckRunPayload(headSHA string, report *prreview.PRReviewReport) map[string]any {
+	conclusion := "success"
+	if report.Verdict == prreview.VerdictRequestChanges {
+		conclusion = "failure"
+	} else if report.Verdict == prreview.VerdictComment && report.TotalFindings > 0 {
+		conclusion = "neutral"
+	}
+
+	type checkAnnotation struct {
+		Path            string `json:"path"`
+		StartLine       int    `json:"start_line"`
+		EndLine         int    `json:"end_line"`
+		AnnotationLevel string `json:"annotation_level"`
+		Title           string `json:"title"`
+		Message         string `json:"message"`
+	}
+	var annotations []checkAnnotation
+	for _, ic := range report.InlineComments {
+		if ic.Line <= 0 || ic.Path == "" {
+			continue
+		}
+		level := "warning"
+		switch strings.ToLower(ic.Severity) {
+		case "critical", "high":
+			level = "failure"
+		case "low", "info":
+			level = "notice"
+		}
+		annotations = append(annotations, checkAnnotation{
+			Path:            ic.Path,
+			StartLine:       ic.Line,
+			EndLine:         ic.Line,
+			AnnotationLevel: level,
+			Title:           ic.Rule,
+			Message:         fmt.Sprintf("[%s] %s", strings.ToUpper(ic.Severity), ic.Rule),
+		})
+		if len(annotations) >= 50 {
+			break
+		}
+	}
+
+	output := map[string]any{
+		"title":   fmt.Sprintf("m3tal-review: Grade %s (%d/100) — %d finding(s)", report.Grade.Grade, report.Grade.Score, report.TotalFindings),
+		"summary": report.SummaryMarkdown,
+	}
+	if len(annotations) > 0 {
+		output["annotations"] = annotations
+	}
+
+	return map[string]any{
+		"name":       "m3tal-review",
+		"head_sha":   headSHA,
+		"status":     "completed",
+		"conclusion": conclusion,
+		"output":     output,
+	}
+}
+
+func (c *RESTClient) CreateCheckRun(ctx context.Context, owner, repo, headSHA string, report *prreview.PRReviewReport) error {
+	if headSHA == "" || report == nil {
+		return nil
+	}
+	endpoint := fmt.Sprintf("/repos/%s/%s/check-runs", owner, repo)
+	payload := buildCheckRunPayload(headSHA, report)
+	_, err := c.doRequest(ctx, http.MethodPost, endpoint, payload, nil)
+	return err
+}
+
 // GHCLIClient interacts with GitHub via the installed `gh` CLI.
 type GHCLIClient struct{}
 
@@ -387,6 +456,24 @@ func (c *GHCLIClient) SubmitReview(ctx context.Context, owner, repo string, prNu
 			}
 		}
 		return fmt.Errorf("submit review via gh api: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	return nil
+}
+
+func (c *GHCLIClient) CreateCheckRun(ctx context.Context, owner, repo, headSHA string, report *prreview.PRReviewReport) error {
+	if headSHA == "" || report == nil {
+		return nil
+	}
+	data, err := json.Marshal(buildCheckRunPayload(headSHA, report))
+	if err != nil {
+		return err
+	}
+	endpoint := fmt.Sprintf("repos/%s/%s/check-runs", owner, repo)
+	cmd := exec.CommandContext(ctx, "gh", "api", "-X", "POST", endpoint, "--input", "-")
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("create check run via gh api: %s (%w)", strings.TrimSpace(string(out)), err)
 	}
 	return nil
 }
