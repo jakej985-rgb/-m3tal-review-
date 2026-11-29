@@ -80,6 +80,7 @@ func sanitizedEnv() []string {
 		"PATH", "PATHEXT", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
 		"GOPATH", "GOMODCACHE", "GOCACHE",
 		"TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "COMSPEC",
+		"M3TAL_REVIEW_ALLOW_CLIPPY", "M3TAL_REVIEW_ALLOW_ESLINT", "M3TAL_REVIEW_ALLOW_UNTRUSTED_TOOLS",
 	}
 	var env []string
 	for _, k := range keep {

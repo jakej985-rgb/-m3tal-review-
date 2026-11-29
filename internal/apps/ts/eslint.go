@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"strings"
@@ -62,13 +63,13 @@ func isolatedESLintEnv() []string {
 }
 
 // analyzeWithESLint runs eslint over stdin only when explicitly consented and eslint is on PATH.
-// Missing consent, missing eslint, or execution failures degrade gracefully to nil.
-func analyzeWithESLint(cfg map[string]any, filePath, content string, allowed func(int) bool) []protocol.Finding {
+// Execution or decode failures are surfaced as error diagnostics.
+func analyzeWithESLint(cfg map[string]any, filePath, content string, allowed func(int) bool) ([]protocol.Finding, *protocol.Diagnostic) {
 	if !eslintAllowed(cfg) {
-		return nil
+		return nil, nil
 	}
 	if _, err := exec.LookPath("eslint"); err != nil {
-		return nil
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -78,14 +79,23 @@ func analyzeWithESLint(cfg map[string]any, filePath, content string, allowed fun
 	cmd.Stdin = strings.NewReader(content)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	_ = cmd.Run()
+	runErr := cmd.Run()
 
 	if stdout.Len() == 0 {
-		return nil
+		if runErr != nil {
+			return nil, &protocol.Diagnostic{
+				Level:   "error",
+				Message: fmt.Sprintf("eslint failed on %s: %v", filePath, runErr),
+			}
+		}
+		return nil, nil
 	}
 	var results []eslintFileResult
 	if err := json.Unmarshal(stdout.Bytes(), &results); err != nil {
-		return nil
+		return nil, &protocol.Diagnostic{
+			Level:   "error",
+			Message: fmt.Sprintf("eslint invalid JSON output for %s: %v", filePath, err),
+		}
 	}
 	var out []protocol.Finding
 	for _, res := range results {
@@ -113,5 +123,5 @@ func analyzeWithESLint(cfg map[string]any, filePath, content string, allowed fun
 			})
 		}
 	}
-	return out
+	return out, nil
 }

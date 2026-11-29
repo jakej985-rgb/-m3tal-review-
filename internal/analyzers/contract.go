@@ -58,6 +58,8 @@ type Request struct {
 type Result struct {
 	AnalyzerID string
 	Findings   []review.Finding
+	Incomplete bool
+	Error      string
 }
 
 // Analyzer is the uniform contract implemented by all language, framework,
@@ -168,13 +170,18 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 				mu.Unlock()
 				return
 			}
-			if cache != nil {
+			if cache != nil && !res.Incomplete {
 				cache.Put(id, configKey, tf, res.Findings)
 			}
 			mu.Lock()
 			rep.Findings = append(rep.Findings, res.Findings...)
 			rep.RanIDs = append(rep.RanIDs, id)
-			rep.Statuses = append(rep.Statuses, AnalyzerStatus{ID: id, State: StateCompleted})
+			if res.Incomplete {
+				rep.Incomplete = true
+				rep.Statuses = append(rep.Statuses, AnalyzerStatus{ID: id, State: StateFailed, Error: res.Error})
+			} else {
+				rep.Statuses = append(rep.Statuses, AnalyzerStatus{ID: id, State: StateCompleted})
+			}
 			mu.Unlock()
 		}(a, targetFiles)
 	}
@@ -207,6 +214,18 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 	for _, lang := range meta.Languages {
 		for _, f := range byLang[lang] {
 			if seen[f.Path] {
+				continue
+			}
+			if len(roots) > 0 && !matchesAnyRoot(f.Path, roots) {
+				continue
+			}
+			seen[f.Path] = true
+			out = append(out, f)
+		}
+	}
+	if meta.ID == "fw-android" {
+		for _, f := range all {
+			if seen[f.Path] || !strings.EqualFold(filepath.Base(f.Path), "androidmanifest.xml") {
 				continue
 			}
 			if len(roots) > 0 && !matchesAnyRoot(f.Path, roots) {

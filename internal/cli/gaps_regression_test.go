@@ -66,3 +66,15 @@ func TestReviewPRModeStripsFlag(t *testing.T) {
 		t.Fatalf("expected --pr-mode to be stripped before parsePRReviewOptions, got: %v", err)
 	}
 }
+
+func TestRunMultiLangCheckHeaderOnlyRepo(t *testing.T) {
+	tmp := t.TempDir()
+	header := "#ifndef DEMO_H\n#define DEMO_H\nvoid copy_it(char *dst, const char *src) { strcpy(dst, src); }\n#endif\n"
+	if err := os.WriteFile(filepath.Join(tmp, "demo.h"), []byte(header), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := runMultiLangCheckCommand([]string{tmp})
+	if err == nil || !strings.Contains(err.Error(), "finding(s) detected") {
+		t.Fatalf("expected header-only repo to run lang-cpp and detect finding, got: %v", err)
+	}
+}

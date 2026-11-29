@@ -1,6 +1,8 @@
 package prreview
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,5 +61,28 @@ func TestLookupRuleExpanded(t *testing.T) {
 		if LookupRule(rule) == nil {
 			t.Errorf("expected LookupRule(%q) to return documentation", rule)
 		}
+	}
+}
+
+func TestGeneratePRReviewEmptyFileContentsDoesNotReadLocal(t *testing.T) {
+	tmp := t.TempDir()
+	localCode := "package main\nfunc LocalOnlySecretSymbol() {}\n"
+	if err := os.WriteFile(filepath.Join(tmp, "remote.go"), []byte(localCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diff := "diff --git a/remote.go b/remote.go\n--- a/remote.go\n+++ b/remote.go\n@@ -1,1 +1,2 @@\n package main\n+func LocalOnlySecretSymbol() {}\n"
+	files, err := ParseUnifiedDiff(diff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := GeneratePRReview(nil, files, FormatOptions{
+		RepoRoot:     tmp,
+		FileContents: map[string][]byte{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rep.SummaryMarkdown, "LocalOnlySecretSymbol") {
+		t.Fatalf("expected empty non-nil FileContents not to fall back to local checkout, got:\n%s", rep.SummaryMarkdown)
 	}
 }

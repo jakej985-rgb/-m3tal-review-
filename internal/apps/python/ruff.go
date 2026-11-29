@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"strings"
 	"time"
@@ -28,10 +29,10 @@ func ruffRules() []protocol.RuleInfo {
 }
 
 // analyzeWithRuff runs ruff over stdin content when ruff is available on PATH.
-// Missing ruff or execution failures degrade gracefully to nil.
-func analyzeWithRuff(filePath, content string, allowed func(int) bool) []protocol.Finding {
+// Execution or decode failures are surfaced as error diagnostics.
+func analyzeWithRuff(filePath, content string, allowed func(int) bool) ([]protocol.Finding, *protocol.Diagnostic) {
 	if _, err := exec.LookPath("ruff"); err != nil {
-		return nil
+		return nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -40,14 +41,23 @@ func analyzeWithRuff(filePath, content string, allowed func(int) bool) []protoco
 	cmd.Stdin = strings.NewReader(content)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	_ = cmd.Run() // ruff exits non-zero when diagnostics are found
+	runErr := cmd.Run() // ruff exits non-zero when diagnostics are found
 
 	if stdout.Len() == 0 {
-		return nil
+		if runErr != nil {
+			return nil, &protocol.Diagnostic{
+				Level:   "error",
+				Message: fmt.Sprintf("ruff failed on %s: %v", filePath, runErr),
+			}
+		}
+		return nil, nil
 	}
 	var diags []ruffDiagnostic
 	if err := json.Unmarshal(stdout.Bytes(), &diags); err != nil {
-		return nil
+		return nil, &protocol.Diagnostic{
+			Level:   "error",
+			Message: fmt.Sprintf("ruff invalid JSON output for %s: %v", filePath, err),
+		}
 	}
 	var out []protocol.Finding
 	for _, d := range diags {
@@ -74,5 +84,5 @@ func analyzeWithRuff(filePath, content string, allowed func(int) bool) []protoco
 			Remediation: "Resolve the ruff diagnostic or add an explicit justification if intentional.",
 		})
 	}
-	return out
+	return out, nil
 }

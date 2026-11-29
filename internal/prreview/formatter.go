@@ -81,7 +81,7 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 	}
 
 	readFile := func(path string) ([]byte, error) {
-		if len(opts.FileContents) > 0 {
+		if opts.FileContents != nil {
 			if data, ok := opts.FileContents[path]; ok {
 				return data, nil
 			}
@@ -213,16 +213,18 @@ func buildInlineCommentBody(f review.Finding, repoRoot string, fileContents map[
 	fixer := repair.FindFixerForFinding(f)
 	if fixer != nil {
 		var content []byte
-		if len(fileContents) > 0 {
+		if fileContents != nil {
 			if data, ok := fileContents[f.File]; ok {
 				content = data
 			} else if data, ok := fileContents[filepath.ToSlash(f.File)]; ok {
 				content = data
+			} else {
+				return b.String(), false
 			}
 		} else if repoRoot != "" {
 			content, _ = os.ReadFile(filepath.Join(repoRoot, f.File))
 		}
-		if len(content) == 0 && f.Snippet != "" {
+		if len(content) == 0 && fileContents == nil && f.Snippet != "" {
 			content = []byte(f.Snippet)
 		}
 		if len(content) > 0 {

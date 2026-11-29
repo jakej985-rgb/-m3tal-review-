@@ -59,6 +59,7 @@ func (App) Run(in protocol.Input) protocol.Output {
 	start := time.Now()
 	m := loadManifest()
 	var findings []protocol.Finding
+	var diagnostics []protocol.Diagnostic
 	var unanalyzed []protocol.UnanalyzedFile
 
 	for _, f := range in.Files {
@@ -81,14 +82,19 @@ func (App) Run(in protocol.Input) protocol.Output {
 		findings = append(findings, bug.Analyze(f.Path, maskedLines, rawLines, allowed)...)
 		findings = append(findings, security.Analyze(f.Path, f.Content, maskedLines, rawLines, allowed)...)
 		findings = append(findings, slop.Analyze(f.Path, isTS, maskedLines, rawLines, allowed)...)
-		findings = append(findings, analyzeWithESLint(in.Config, f.Path, f.Content, allowed)...)
+		eslintFindings, eslintDiag := analyzeWithESLint(in.Config, f.Path, f.Content, allowed)
+		findings = append(findings, eslintFindings...)
+		if eslintDiag != nil {
+			diagnostics = append(diagnostics, *eslintDiag)
+		}
 	}
 
 	return protocol.Output{
-		Protocol:   protocol.Version,
-		App:        protocol.AppInfo{Name: m.Name, Version: m.Version},
-		Findings:   findings,
-		Unanalyzed: unanalyzed,
+		Protocol:    protocol.Version,
+		App:         protocol.AppInfo{Name: m.Name, Version: m.Version},
+		Findings:    findings,
+		Diagnostics: diagnostics,
+		Unanalyzed:  unanalyzed,
 		Stats: protocol.Stats{
 			Files:      len(in.Files),
 			Rules:      len(catalog),

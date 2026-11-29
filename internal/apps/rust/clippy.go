@@ -120,7 +120,7 @@ func analyzeWithClippy(repoRoot string, cfg map[string]any, files []protocol.Fil
 	if stdout.Len() == 0 {
 		if runErr != nil {
 			return nil, &protocol.Diagnostic{
-				Level:   "warning",
+				Level:   "error",
 				Message: fmt.Sprintf("cargo clippy exited without output: %v", runErr),
 			}
 		}
@@ -161,6 +161,12 @@ func analyzeWithClippy(repoRoot string, cfg map[string]any, files []protocol.Fil
 				Message:     "clippy[" + code + "]: " + strings.TrimSpace(msg.Message.Message),
 				Remediation: "Resolve the cargo clippy diagnostic.",
 			})
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return out, &protocol.Diagnostic{
+			Level:   "error",
+			Message: fmt.Sprintf("cargo clippy output scan failed: %v", err),
 		}
 	}
 	return out, nil

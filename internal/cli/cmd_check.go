@@ -223,6 +223,7 @@ func runMultiLangCheckCommand(args []string) error {
 		return err
 	}
 	det := language.Detect(inv, language.DetectConfig{})
+	promoteAmbiguousHeaders(&det)
 	fws := framework.Detect(inv)
 	builds := buildsystem.Detect(inv)
 
@@ -300,4 +301,35 @@ func runMultiLangCheckCommand(args []string) error {
 		return fmt.Errorf("check failed: %d finding(s) detected", len(rep.Findings))
 	}
 	return nil
+}
+
+func promoteAmbiguousHeaders(det *language.RepositoryDetection) {
+	if det == nil {
+		return
+	}
+	promoted := 0
+	for i := range det.Files {
+		fd := &det.Files[i]
+		if fd.Language == "" && strings.EqualFold(filepath.Ext(fd.Path), ".h") {
+			fd.Language = "C++"
+			fd.Status = language.Detected
+			promoted++
+		}
+	}
+	if promoted == 0 {
+		return
+	}
+	for i := range det.Languages {
+		if det.Languages[i].Name == "C++" {
+			det.Languages[i].FileCount += promoted
+			return
+		}
+	}
+	det.Languages = append(det.Languages, language.LanguageInfo{
+		Name:       "C++",
+		Tier:       2,
+		FileCount:  promoted,
+		Confidence: 0.6,
+		Evidence:   []string{"ambiguous .h header fallback"},
+	})
 }

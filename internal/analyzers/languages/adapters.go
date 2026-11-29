@@ -2,6 +2,7 @@ package languages
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/analyzers"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/cpp"
@@ -30,6 +31,9 @@ func (a protocolAdapter) Metadata() planning.AnalyzerMetadata {
 func (a protocolAdapter) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
 	pFiles := make([]protocol.File, 0, len(req.Files))
 	for _, f := range req.Files {
+		if a.meta.ID == "lang-go" && !strings.HasSuffix(strings.ToLower(f.Path), ".go") {
+			continue
+		}
 		pFiles = append(pFiles, protocol.File{
 			Path:    f.Path,
 			Status:  "modified",
@@ -56,7 +60,21 @@ func (a protocolAdapter) Analyze(_ context.Context, req analyzers.Request) (anal
 			Snippet:     f.Evidence,
 		})
 	}
-	return analyzers.Result{AnalyzerID: a.meta.ID, Findings: findings}, nil
+	var errs []string
+	for _, u := range out.Unanalyzed {
+		errs = append(errs, u.File+": "+u.Reason)
+	}
+	for _, d := range out.Diagnostics {
+		if strings.EqualFold(d.Level, "error") {
+			errs = append(errs, d.Message)
+		}
+	}
+	return analyzers.Result{
+		AnalyzerID: a.meta.ID,
+		Findings:   findings,
+		Incomplete: len(errs) > 0,
+		Error:      strings.Join(errs, "; "),
+	}, nil
 }
 
 // RegisterAll registers all Tier 1 language analyzers into reg.
