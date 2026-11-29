@@ -167,10 +167,12 @@ func runPRReview(args []string) error {
 	if err != nil {
 		return fmt.Errorf("get diff: %w", err)
 	}
+	usedRemoteDiff := false
 	if strings.TrimSpace(diff) == "" && prNum > 0 && owner != "" && repo != "" {
 		// Fallback to fetching diff directly from GitHub API
 		if remoteDiff, err := ghClient.GetPRDiff(ctx, owner, repo, prNum); err == nil && strings.TrimSpace(remoteDiff) != "" {
 			diff = remoteDiff
+			usedRemoteDiff = true
 		}
 	}
 	if strings.TrimSpace(diff) == "" {
@@ -201,20 +203,23 @@ func runPRReview(args []string) error {
 		}
 	}
 
-	// Run review-app/1 language & repo apps when discovered.
+	// Run review-app/1 language & repo apps when local files match the diff.
 	var appFindings []review.Finding
 	var appsUsed, failedApps []string
+	appIncomplete := false
 	revOpts := reviewOptions{Base: baseRef, NoApps: opts.NoApps}
-	if !opts.NoApps && shouldRunApps(repositoryRoot, revOpts) {
+	if !opts.NoApps && !usedRemoteDiff && shouldRunApps(repositoryRoot, revOpts) {
 		var appRuns []review.AppRun
 		var appErr error
-		appFindings, _, _, appRuns, _, _, appErr = runAppsForReview(repositoryRoot, revOpts, diff, changedFiles, changedStatuses)
+		appFindings, _, _, appRuns, _, appIncomplete, appErr = runAppsForReview(repositoryRoot, revOpts, diff, changedFiles, changedStatuses)
 		if appErr != nil {
+			appIncomplete = true
 			fmt.Fprintf(os.Stderr, "⚠️ Warning: review-app/1 execution incomplete: %v\n", appErr)
 		}
 		for _, ar := range appRuns {
-			if ar.ExitCode != 0 || ar.Error != "" {
+			if ar.Status != "passed" || ar.ExitCode > 1 || ar.Error != "" {
 				failedApps = append(failedApps, ar.Name)
+				appIncomplete = true
 			} else {
 				appsUsed = append(appsUsed, ar.Name)
 			}
@@ -228,17 +233,24 @@ func runPRReview(args []string) error {
 
 	// Run Go SSA semantic analyzers when explicitly requested via --semantic.
 	semanticRan := false
+	semanticIncomplete := false
 	if opts.Semantic && !opts.NoSemantic {
 		semCLI := semanticCLIOptions{Enabled: true, Timeout: 90 * time.Second, Depth: "standard"}
-		semFindings, _, _ := runSemanticPipeline(RunnerConfig{
+		semFindings, semChecks, _ := runSemanticPipeline(RunnerConfig{
 			Context:        ctx,
 			RepositoryRoot: repositoryRoot,
 			Semantic:       semCLI.pipelineOptions(repositoryRoot),
 		})
+		for _, c := range semChecks {
+			if c.Status == "failed" || c.Status == "error" {
+				semanticIncomplete = true
+				failedApps = append(failedApps, c.Name)
+			}
+		}
 		if len(semFindings) > 0 {
 			findings = append(findings, semFindings...)
 		}
-		semanticRan = true
+		semanticRan = !semanticIncomplete
 	}
 
 	findings = review.ApplyFindingFilters(diff, findings, repositoryRoot, baseRef != "")
@@ -250,6 +262,7 @@ func runPRReview(args []string) error {
 		AppsUsed:    appsUsed,
 		FailedApps:  failedApps,
 		SemanticRan: semanticRan,
+		Incomplete:  appIncomplete || semanticIncomplete,
 	}
 
 	report, err := prreview.GeneratePRReview(findings, fileDiffs, formatOpts)
@@ -309,6 +322,9 @@ func runPRReview(args []string) error {
 	if report.Verdict == prreview.VerdictRequestChanges && !opts.CommentOnly {
 		return fmt.Errorf("review failed quality gate: %d critical/high issue(s) detected",
 			report.CriticalCount+report.HighCount)
+	}
+	if report.Incomplete && !opts.CommentOnly {
+		return fmt.Errorf("review incomplete: one or more analysis engines failed")
 	}
 
 	return nil

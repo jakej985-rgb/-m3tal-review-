@@ -31,6 +31,23 @@ func TestShellUnquotedVarFixer(t *testing.T) {
 	}
 }
 
+func TestShellUnquotedVarFixerPreservesExistingQuotes(t *testing.T) {
+	content := "#!/bin/bash\ncp $SRC \"prefix $DEST suffix\"\n"
+	finding := review.Finding{
+		Rule:    "shell/bug/unquoted-var-expansion",
+		File:    "scripts/copy.sh",
+		Line:    2,
+		Message: "Unquoted variable expansion",
+	}
+	prop, err := (ShellUnquotedVarFixer{}).GenerateProposal(context.Background(), "", finding, []byte(content))
+	if err != nil {
+		t.Fatalf("GenerateProposal failed: %v", err)
+	}
+	if prop == nil || !strings.Contains(prop.Patch, `+cp "$SRC" "prefix $DEST suffix"`) {
+		t.Fatalf("expected $SRC quoted and $DEST preserved inside existing quotes, got %+v", prop)
+	}
+}
+
 func TestGHAMissingPermissionsFixer(t *testing.T) {
 	content := "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n"
 	finding := review.Finding{

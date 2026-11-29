@@ -13,7 +13,7 @@ var (
 	reEnvSecret    = regexp.MustCompile(`^\s*([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*(.+?)\s*$`)
 	rePlaceholder  = regexp.MustCompile(`^(?i:changeme|example|placeholder|your[_-]|xxx+|\*+|<[^>]+>|\$\{[^}]+\}|""|'')$`)
 	rePublicCIDR   = regexp.MustCompile(`["']0\.0\.0\.0/0["']`)
-	reGHAScriptInj = regexp.MustCompile(`\$\{\{\s*(?:github\.event\.(?:issue|pull_request|comment|review|head_commit|commits|discussion|workflow_run)\.[A-Za-z0-9_.\[\]]+|github\.head_ref|inputs\.[A-Za-z0-9_]+)\s*\}\}`)
+	reGHAScriptInj = regexp.MustCompile(`\$\{\{\s*(?:github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label)|comment\.body|review\.body|head_commit\.(?:message|author\.(?:name|email))|commits\[[0-9]+\]\.(?:message|author\.(?:name|email))|discussion\.(?:title|body)|workflow_run\.head_branch)|github\.head_ref|inputs\.[A-Za-z0-9_]+)\s*\}\}`)
 )
 
 // Rules returns all Repo security detector metadata.
@@ -43,10 +43,14 @@ func analyzeWorkflowLine(filePath, raw, trimmed string, lineNum int, allowed fun
 	}
 	var out []protocol.Finding
 	if strings.HasPrefix(trimmed, "run:") || strings.HasPrefix(trimmed, "- run:") {
+		keyIndent := indent
+		if strings.HasPrefix(trimmed, "- ") {
+			keyIndent += 2
+		}
 		val := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(trimmed, "- "), "run:"))
 		if val == "|" || val == "|-" || val == ">" || val == ">-" {
 			*inRunBlock = true
-			*runIndent = indent
+			*runIndent = keyIndent
 			return nil
 		}
 		if allowed(lineNum) && reGHAScriptInj.MatchString(raw) {

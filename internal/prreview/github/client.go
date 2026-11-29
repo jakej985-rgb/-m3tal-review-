@@ -233,7 +233,7 @@ func (c *RESTClient) SubmitReview(ctx context.Context, owner, repo string, prNum
 
 func buildCheckRunPayload(headSHA string, report *prreview.PRReviewReport) map[string]any {
 	conclusion := "success"
-	if report.Verdict == prreview.VerdictRequestChanges {
+	if report.Verdict == prreview.VerdictRequestChanges || report.Incomplete {
 		conclusion = "failure"
 	} else if report.Verdict == prreview.VerdictComment && report.TotalFindings > 0 {
 		conclusion = "neutral"

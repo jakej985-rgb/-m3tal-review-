@@ -2,13 +2,10 @@ package repair
 
 import (
 	"context"
-	"regexp"
 	"strings"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/review"
 )
-
-var reShellUnquotedVarToken = regexp.MustCompile(`(^|[\s\[])(\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}))([\s\]\;]|$)`)
 
 // ShellUnquotedVarFixer quotes unquoted shell variable expansions on the flagged line.
 type ShellUnquotedVarFixer struct{}
@@ -19,6 +16,76 @@ func (ShellUnquotedVarFixer) Name() string {
 
 func (ShellUnquotedVarFixer) CanFix(f review.Finding) bool {
 	return f.Rule == "shell/bug/unquoted-var-expansion" || f.Rule == "shell/security/unquoted-rm-var"
+}
+
+// quoteUnquotedShellVars wraps unquoted $VAR and ${VAR} tokens in double quotes
+// while leaving tokens inside single quotes, double quotes, or comments untouched.
+func quoteUnquotedShellVars(line string) string {
+	var b strings.Builder
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if escaped {
+			b.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if !inSingle && ch == '\\' {
+			b.WriteByte(ch)
+			escaped = true
+			continue
+		}
+		if !inDouble && ch == '\'' {
+			inSingle = !inSingle
+			b.WriteByte(ch)
+			continue
+		}
+		if !inSingle && ch == '"' {
+			inDouble = !inDouble
+			b.WriteByte(ch)
+			continue
+		}
+		if !inSingle && !inDouble && ch == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+			b.WriteString(line[i:])
+			break
+		}
+		if !inSingle && !inDouble && ch == '$' && i+1 < len(line) {
+			if tokLen := shellVarTokenLen(line[i:]); tokLen > 0 {
+				b.WriteByte('"')
+				b.WriteString(line[i : i+tokLen])
+				b.WriteByte('"')
+				i += tokLen - 1
+				continue
+			}
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+func shellVarTokenLen(s string) int {
+	if len(s) < 2 || s[0] != '$' {
+		return 0
+	}
+	if s[1] == '{' {
+		end := strings.IndexByte(s[2:], '}')
+		if end <= 0 {
+			return 0
+		}
+		return 2 + end + 1
+	}
+	if !isIdentStart(s[1]) {
+		return 0
+	}
+	j := 2
+	for j < len(s) && (isIdentStart(s[j]) || (s[j] >= '0' && s[j] <= '9')) {
+		j++
+	}
+	return j
+}
+
+func isIdentStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
 }
 
 func (ShellUnquotedVarFixer) GenerateProposal(_ context.Context, _ string, f review.Finding, content []byte) (*Proposal, error) {
@@ -33,8 +100,7 @@ func (ShellUnquotedVarFixer) GenerateProposal(_ context.Context, _ string, f rev
 	}
 
 	orig := lines[idx]
-	// Only quote tokens outside existing double/single quotes.
-	updated := reShellUnquotedVarToken.ReplaceAllString(orig, `${1}"${2}"${3}`)
+	updated := quoteUnquotedShellVars(orig)
 	if updated == orig {
 		return nil, nil
 	}
