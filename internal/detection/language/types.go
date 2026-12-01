@@ -8,12 +8,16 @@ const (
 	Ambiguous DetectionStatus = "ambiguous"
 	Unknown   DetectionStatus = "unknown"
 	Excluded  DetectionStatus = "excluded"
+	// Binary reports a file identified from name/extension metadata only,
+	// because its content is binary or not valid UTF-8.
+	Binary DetectionStatus = "binary"
 )
 
 // FileDetection records the language classification and supporting evidence for a single file.
 type FileDetection struct {
 	Path               string          `json:"path"`
 	Language           string          `json:"language,omitempty"`
+	LanguageID         string          `json:"language_id,omitempty"`
 	SecondaryLanguages []string        `json:"secondary_languages,omitempty"`
 	Confidence         float64         `json:"confidence"`
 	Status             DetectionStatus `json:"status"`
@@ -23,6 +27,7 @@ type FileDetection struct {
 
 // LanguageInfo summarizes a detected language across the repository.
 type LanguageInfo struct {
+	ID         string   `json:"id,omitempty"`
 	Name       string   `json:"name"`
 	Tier       int      `json:"tier"`
 	FileCount  int      `json:"file_count"`
@@ -37,15 +42,29 @@ type RepositoryDetection struct {
 	Unknown   []string        `json:"unknown,omitempty"`
 	Ambiguous []string        `json:"ambiguous,omitempty"`
 	Excluded  []string        `json:"excluded,omitempty"`
+	// Binary lists files whose content is binary or undecodable. They are
+	// classified from name metadata only and never counted as source files.
+	Binary []string `json:"binary,omitempty"`
+	// Warnings carries actionable configuration diagnostics (for example an
+	// override targeting an unregistered language) without aborting detection.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // DetectConfig holds explicit user overrides for language detection.
+//
+// Override targets must resolve to a registered language ID, display name, or
+// alias (see CanonicalID). Migration note: earlier builds accepted arbitrary
+// override strings and turned them into ad-hoc languages. Unregistered targets
+// are now rejected — the file is reported as unknown with an actionable
+// diagnostic and a RepositoryDetection warning instead of inventing a language
+// bucket that no analyzer can ever handle.
 type DetectConfig struct {
-	Overrides map[string]string // glob pattern or extension -> language name
+	Overrides map[string]string // glob pattern or extension -> language ID, display name, or alias
 }
 
 // LanguageCapability honestly documents what m3tal-review supports for a language.
 type LanguageCapability struct {
+	ID         string   `json:"id,omitempty"`
 	Name       string   `json:"name"`
 	Tier       int      `json:"tier"`
 	Extensions []string `json:"extensions"`
@@ -56,27 +75,4 @@ type LanguageCapability struct {
 	Semantic   bool     `json:"semantic_analysis"`
 	Flow       bool     `json:"flow_analysis"`
 	Repair     bool     `json:"repair"`
-}
-
-// SupportedLanguages returns the canonical Tier 1 and Tier 2 language capability matrix.
-func SupportedLanguages() []LanguageCapability {
-	return []LanguageCapability{
-		{Name: "Go", Tier: 1, Extensions: []string{".go"}, Detection: true, Basic: true, Static: true, AST: true, Semantic: true, Flow: true, Repair: true},
-		{Name: "Python", Tier: 1, Extensions: []string{".py", ".pyi"}, Detection: true, Basic: true, Static: true, AST: true, Semantic: false, Flow: false, Repair: true},
-		{Name: "JavaScript", Tier: 1, Extensions: []string{".js", ".mjs", ".cjs", ".jsx"}, Detection: true, Basic: true, Static: true, AST: true, Semantic: false, Flow: false, Repair: false},
-		{Name: "TypeScript", Tier: 1, Extensions: []string{".ts", ".mts", ".cts", ".tsx"}, Detection: true, Basic: true, Static: true, AST: true, Semantic: false, Flow: false, Repair: false},
-		{Name: "Dart", Tier: 1, Extensions: []string{".dart"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "Rust", Tier: 1, Extensions: []string{".rs"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "Java", Tier: 1, Extensions: []string{".java"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "C/C++", Tier: 1, Extensions: []string{".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hxx"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "C#", Tier: 2, Extensions: []string{".cs"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "Kotlin", Tier: 2, Extensions: []string{".kt", ".kts"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "Swift", Tier: 2, Extensions: []string{".swift"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "PHP", Tier: 2, Extensions: []string{".php"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "Ruby", Tier: 2, Extensions: []string{".rb"}, Detection: true, Basic: true, Static: false, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "Shell", Tier: 2, Extensions: []string{".sh", ".bash", ".zsh"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "SQL", Tier: 2, Extensions: []string{".sql"}, Detection: true, Basic: true, Static: false, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "YAML", Tier: 2, Extensions: []string{".yml", ".yaml"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-		{Name: "Terraform", Tier: 2, Extensions: []string{".tf", ".tfvars"}, Detection: true, Basic: true, Static: true, AST: false, Semantic: false, Flow: false, Repair: false},
-	}
 }

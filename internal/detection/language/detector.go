@@ -1,77 +1,27 @@
 package language
 
 import (
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/repository/scanner"
 )
 
-var extToLang = map[string]struct {
-	lang string
-	tier int
-}{
-	".go":     {"Go", 1},
-	".py":     {"Python", 1},
-	".pyi":    {"Python", 1},
-	".js":     {"JavaScript", 1},
-	".mjs":    {"JavaScript", 1},
-	".cjs":    {"JavaScript", 1},
-	".jsx":    {"JavaScript", 1},
-	".ts":     {"TypeScript", 1},
-	".mts":    {"TypeScript", 1},
-	".cts":    {"TypeScript", 1},
-	".tsx":    {"TypeScript", 1},
-	".dart":   {"Dart", 1},
-	".rs":     {"Rust", 1},
-	".java":   {"Java", 1},
-	".c":      {"C", 1},
-	".cpp":    {"C++", 1},
-	".cc":     {"C++", 1},
-	".cxx":    {"C++", 1},
-	".hpp":    {"C++", 1},
-	".hxx":    {"C++", 1},
-	".cs":     {"C#", 2},
-	".kt":     {"Kotlin", 2},
-	".kts":    {"Kotlin", 2},
-	".swift":  {"Swift", 2},
-	".php":    {"PHP", 2},
-	".rb":     {"Ruby", 2},
-	".sh":     {"Shell", 2},
-	".bash":   {"Shell", 2},
-	".zsh":    {"Shell", 2},
-	".ps1":    {"PowerShell", 2},
-	".sql":    {"SQL", 2},
-	".lua":    {"Lua", 2},
-	".scala":  {"Scala", 2},
-	".ex":     {"Elixir", 2},
-	".exs":    {"Elixir", 2},
-	".hs":     {"Haskell", 2},
-	".zig":    {"Zig", 2},
-	".yml":    {"YAML", 2},
-	".yaml":   {"YAML", 2},
-	".tf":     {"Terraform", 2},
-	".tfvars": {"Terraform", 2},
-	".html":   {"HTML", 2},
-	".vue":    {"Vue", 2},
-}
-
-var filenameToLang = map[string]struct {
-	lang string
-	tier int
-}{
-	"Dockerfile":   {"Dockerfile", 2},
-	"Makefile":     {"Makefile", 2},
-	"Jenkinsfile":  {"Groovy", 2},
-	"go.mod":       {"Go", 1},
-	"Cargo.toml":   {"Rust", 1},
-	"pubspec.yaml": {"Dart", 1},
-}
-
-// Detect classifies all files in a scanned repository using multi-source evidence.
+// Detect classifies all files in a scanned repository using multi-source
+// evidence.
+//
+// Canonical language IDs are recorded alongside display names. Overrides that
+// target an unregistered language never create a new language bucket: the file
+// is reported as unknown with an actionable diagnostic instead.
 func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetection {
 	var res RepositoryDetection
+	if err := ValidateOverrides(cfg.Overrides); err != nil {
+		res.Warnings = append(res.Warnings, err.Error())
+	}
+
 	langStats := make(map[string]*LanguageInfo)
 	langEvidenceSet := make(map[string]map[string]bool)
 
@@ -86,20 +36,20 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 		}
 	}
 
-	recordLang := func(lang string, tier int, conf float64, ev []string) {
-		info, ok := langStats[lang]
+	recordLang := func(def Definition, conf float64, ev []string) {
+		info, ok := langStats[def.ID]
 		if !ok {
-			info = &LanguageInfo{Name: lang, Tier: tier, Confidence: conf}
-			langStats[lang] = info
-			langEvidenceSet[lang] = make(map[string]bool)
+			info = &LanguageInfo{ID: def.ID, Name: def.DisplayName, Tier: def.Tier, Confidence: conf}
+			langStats[def.ID] = info
+			langEvidenceSet[def.ID] = make(map[string]bool)
 		}
 		info.FileCount++
 		if conf > info.Confidence {
 			info.Confidence = conf
 		}
 		for _, e := range ev {
-			if !langEvidenceSet[lang][e] {
-				langEvidenceSet[lang][e] = true
+			if !langEvidenceSet[def.ID][e] {
+				langEvidenceSet[def.ID][e] = true
 				info.Evidence = append(info.Evidence, e)
 			}
 		}
@@ -120,24 +70,35 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 		res.Files = append(res.Files, fd)
 		switch fd.Status {
 		case Detected:
+			def, ok := DefinitionByID(fd.LanguageID)
+			if !ok {
+				def, ok = Lookup(fd.Language)
+			}
+			if !ok {
+				// Defensive: a detection without a resolvable language must not
+				// silently disappear or invent a language bucket.
+				res.Unknown = append(res.Unknown, f.Path)
+				continue
+			}
 			if fd.IsManifest {
 				// Retain manifest evidence without inflating source-file counts.
-				if info, ok := langStats[fd.Language]; ok {
+				if info, ok := langStats[def.ID]; ok {
 					for _, e := range fd.Evidence {
-						if !langEvidenceSet[fd.Language][e] {
-							langEvidenceSet[fd.Language][e] = true
+						if !langEvidenceSet[def.ID][e] {
+							langEvidenceSet[def.ID][e] = true
 							info.Evidence = append(info.Evidence, e)
 						}
 					}
 				}
 				continue
 			}
-			tier := lookupTier(fd.Language)
-			recordLang(fd.Language, tier, fd.Confidence, fd.Evidence)
+			recordLang(def, fd.Confidence, fd.Evidence)
 		case Ambiguous:
 			res.Ambiguous = append(res.Ambiguous, f.Path)
 		case Unknown:
 			res.Unknown = append(res.Unknown, f.Path)
+		case Binary:
+			res.Binary = append(res.Binary, f.Path)
 		}
 	}
 
@@ -155,128 +116,264 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 }
 
 func classifyFile(f scanner.FileEntry, inv scanner.RepositoryInventory, cfg DetectConfig, hasCDir, hasCppDir bool) FileDetection {
+	// Content-derived evidence is only trustworthy for text files. Binary or
+	// undecodable files are still classified by name/extension (deterministic
+	// signals), but never by content sniffing.
+	contentUsable := !f.Binary && utf8.ValidString(f.Header)
+
 	// 1. Explicit configuration override (Highest priority)
-	for pat, lang := range cfg.Overrides {
-		if pat == f.Ext || pat == f.Path {
+	if pat, target, ok := matchOverride(cfg.Overrides, f); ok {
+		def, registered := Lookup(target)
+		if !registered {
 			return FileDetection{
-				Path:       f.Path,
-				Language:   lang,
-				Confidence: 1.0,
-				Status:     Detected,
-				Evidence:   []string{"explicit config override: " + pat},
+				Path:     f.Path,
+				Status:   Unknown,
+				Evidence: []string{fmt.Sprintf("override %q targets unregistered language %q", pat, target)},
 			}
 		}
-		if ok, _ := filepath.Match(pat, f.Path); ok {
-			return FileDetection{
-				Path:       f.Path,
-				Language:   lang,
-				Confidence: 1.0,
-				Status:     Detected,
-				Evidence:   []string{"explicit config override: " + pat},
-			}
+		ev := []string{"explicit config override: " + pat}
+		status := Detected
+		if !contentUsable {
+			status = Binary
+			ev = append(ev, contentUnusableEvidence(f))
+		}
+		return FileDetection{
+			Path:       f.Path,
+			Language:   def.DisplayName,
+			LanguageID: def.ID,
+			Confidence: 1.0,
+			Status:     status,
+			Evidence:   ev,
 		}
 	}
 
-	// 2. Known filenames & project manifests (High priority, excluded from source counts)
-	if known, ok := filenameToLang[f.Base]; ok {
+	// 2. Known filenames & project manifests (High priority, excluded from
+	// source counts). A manifest whose extension implies a different language is
+	// reported as ambiguous instead of silently preferring one signal.
+	if def, ok := DefinitionByFilename(f.Base); ok {
+		ev := []string{"known filename/manifest: " + f.Base}
+		status := Detected
+		if !contentUsable {
+			status = Binary
+			ev = append(ev, contentUnusableEvidence(f))
+		}
 		return FileDetection{
 			Path:       f.Path,
-			Language:   known.lang,
+			Language:   def.DisplayName,
+			LanguageID: def.ID,
 			Confidence: 0.98,
-			Status:     Detected,
+			Status:     status,
 			IsManifest: true,
-			Evidence:   []string{"known filename/manifest: " + f.Base},
+			Evidence:   ev,
 		}
 	}
 	if strings.HasPrefix(f.Base, "Dockerfile.") {
-		return FileDetection{
-			Path:       f.Path,
-			Language:   "Dockerfile",
-			Confidence: 0.95,
-			Status:     Detected,
-			IsManifest: true,
-			Evidence:   []string{"filename prefix: Dockerfile."},
+		if def, ok := DefinitionByID("dockerfile"); ok {
+			ev := []string{"filename prefix: Dockerfile."}
+			status := Detected
+			if !contentUsable {
+				status = Binary
+				ev = append(ev, contentUnusableEvidence(f))
+			}
+			return FileDetection{
+				Path:       f.Path,
+				Language:   def.DisplayName,
+				LanguageID: def.ID,
+				Confidence: 0.95,
+				Status:     status,
+				IsManifest: true,
+				Evidence:   ev,
+			}
 		}
 	}
 
-	// 3. Ambiguous extensions resolved via content or directory context
+	// 3. Ambiguous extensions resolved via content or directory context. When
+	// both signals are available and disagree, the conflict is surfaced as
+	// ambiguous instead of being resolved by priority.
 	if f.Ext == ".h" {
-		if hasCppSyntax(f.Header) {
+		contentCpp := contentUsable && hasCppSyntax(f.Header)
+		dirC := hasCDir && !hasCppDir
+		dirCpp := hasCppDir && !hasCDir
+
+		if contentCpp {
 			return FileDetection{
 				Path:       f.Path,
-				Language:   "C++",
+				Language:   displayName("cpp"),
+				LanguageID: "cpp",
 				Confidence: 0.85,
 				Status:     Detected,
 				Evidence:   []string{"extension .h", "content inspection: C++ syntax"},
 			}
 		}
-		if hasCppDir && !hasCDir {
+
+		// Directory context is file metadata, not content sniffing, so it stays
+		// usable for binary or undecodable headers.
+		if dirC || dirCpp {
+			id := "c"
+			ev := []string{"extension .h", "directory context: C sources present"}
+			if dirCpp {
+				id = "cpp"
+				ev = []string{"extension .h", "directory context: C++ sources present"}
+			}
+			status := Detected
+			if !contentUsable {
+				status = Binary
+				ev = append(ev, contentUnusableEvidence(f))
+			}
 			return FileDetection{
 				Path:       f.Path,
-				Language:   "C++",
+				Language:   displayName(id),
+				LanguageID: id,
 				Confidence: 0.75,
-				Status:     Detected,
-				Evidence:   []string{"extension .h", "directory context: C++ sources present"},
+				Status:     status,
+				Evidence:   ev,
 			}
 		}
-		if hasCDir && !hasCppDir {
-			return FileDetection{
-				Path:       f.Path,
-				Language:   "C",
-				Confidence: 0.75,
-				Status:     Detected,
-				Evidence:   []string{"extension .h", "directory context: C sources present"},
-			}
+
+		ev := []string{"ambiguous .h header (C vs C++)"}
+		status := Ambiguous
+		if !contentUsable {
+			status = Binary
+			ev = append(ev, contentUnusableEvidence(f))
 		}
 		return FileDetection{
 			Path:       f.Path,
-			Status:     Ambiguous,
+			Status:     status,
 			Confidence: 0.5,
-			Evidence:   []string{"ambiguous .h header (C vs C++)"},
+			Evidence:   ev,
 		}
 	}
 
 	// 4. File extensions (Medium priority)
-	if entry, ok := extToLang[f.Ext]; ok {
+	if def, ok := DefinitionByExtension(f.Ext); ok {
 		ev := []string{"extension: " + f.Ext}
 		conf := 0.90
-		if manifestEv := manifestContextForLang(entry.lang, inv); manifestEv != "" {
+		if manifestEv := manifestContextForLang(def.ID, inv); manifestEv != "" {
 			ev = append(ev, manifestEv)
 			conf = 0.98
 		}
 		var sec []string
-		if f.Ext == ".html" && strings.Contains(f.Header, "<script") {
-			sec = append(sec, "JavaScript")
+		if contentUsable {
+			if f.Ext == ".html" && strings.Contains(f.Header, "<script") {
+				sec = append(sec, displayName("javascript"))
+			}
+			if (f.Ext == ".yml" || f.Ext == ".yaml") && strings.Contains(f.Path, ".github/workflows/") && strings.Contains(f.Header, "run:") {
+				sec = append(sec, displayName("shell"))
+			}
+			if shebangID, shebangLine := detectShebang(f.Header); shebangID != "" {
+				if !compatibleEvidence(def.ID, shebangID) {
+					return FileDetection{
+						Path:       f.Path,
+						Status:     Ambiguous,
+						Confidence: 0.5,
+						Evidence: []string{
+							"extension: " + f.Ext + " implies " + def.DisplayName,
+							"shebang: " + shebangLine + " implies " + displayName(shebangID),
+							"conflicting evidence: extension and shebang disagree",
+						},
+					}
+				}
+				ev = append(ev, "shebang: "+shebangLine)
+			}
 		}
-		if (f.Ext == ".yml" || f.Ext == ".yaml") && strings.Contains(f.Path, ".github/workflows/") && strings.Contains(f.Header, "run:") {
-			sec = append(sec, "Shell")
+		status := Detected
+		if !contentUsable {
+			status = Binary
+			ev = append(ev, contentUnusableEvidence(f))
 		}
 		return FileDetection{
 			Path:               f.Path,
-			Language:           entry.lang,
+			Language:           def.DisplayName,
+			LanguageID:         def.ID,
 			SecondaryLanguages: sec,
 			Confidence:         conf,
-			Status:             Detected,
+			Status:             status,
 			Evidence:           ev,
 		}
 	}
 
 	// 5. Shebang inspection (Medium priority)
-	if lang, shebang := detectShebang(f.Header); lang != "" {
-		return FileDetection{
-			Path:       f.Path,
-			Language:   lang,
-			Confidence: 0.90,
-			Status:     Detected,
-			Evidence:   []string{"shebang: " + shebang},
+	if contentUsable {
+		if id, shebang := detectShebang(f.Header); id != "" {
+			return FileDetection{
+				Path:       f.Path,
+				Language:   displayName(id),
+				LanguageID: id,
+				Confidence: 0.90,
+				Status:     Detected,
+				Evidence:   []string{"shebang: " + shebang},
+			}
 		}
 	}
 
+	ev := []string{"no matching manifest, extension, or shebang"}
+	status := Unknown
+	if !contentUsable {
+		// Binary or undecodable content is an explicit outcome even when no
+		// name metadata identifies a language.
+		status = Binary
+		ev = append(ev, contentUnusableEvidence(f))
+	}
 	return FileDetection{
 		Path:     f.Path,
-		Status:   Unknown,
-		Evidence: []string{"no matching manifest, extension, or shebang"},
+		Status:   status,
+		Evidence: ev,
 	}
+}
+
+// matchOverride resolves the winning override for a file. Patterns are applied
+// in a deterministic order (longest pattern first, then lexicographic) instead
+// of Go's randomized map iteration order.
+func matchOverride(overrides map[string]string, f scanner.FileEntry) (pattern, target string, ok bool) {
+	if len(overrides) == 0 {
+		return "", "", false
+	}
+	patterns := make([]string, 0, len(overrides))
+	for pat := range overrides {
+		patterns = append(patterns, pat)
+	}
+	sort.Slice(patterns, func(i, j int) bool {
+		if len(patterns[i]) != len(patterns[j]) {
+			return len(patterns[i]) > len(patterns[j])
+		}
+		return patterns[i] < patterns[j]
+	})
+	for _, pat := range patterns {
+		if strings.EqualFold(pat, f.Ext) || pat == f.Path {
+			return pat, overrides[pat], true
+		}
+		if matched, _ := filepath.Match(pat, f.Path); matched {
+			return pat, overrides[pat], true
+		}
+	}
+	return "", "", false
+}
+
+func displayName(id string) string {
+	if def, ok := DefinitionByID(id); ok {
+		return def.DisplayName
+	}
+	return id
+}
+
+// compatibleEvidence reports whether two language IDs describe the same
+// runtime, so a matching shebang is not treated as conflicting evidence.
+// JavaScript and TypeScript share the Node runtime, so a Node shebang on a
+// .ts file is consistent rather than contradictory.
+func compatibleEvidence(a, b string) bool {
+	if a == b {
+		return true
+	}
+	jsRuntime := func(id string) bool { return id == "javascript" || id == "typescript" }
+	return jsRuntime(a) && jsRuntime(b)
+}
+
+// contentUnusableEvidence explains why content-derived evidence was skipped.
+func contentUnusableEvidence(f scanner.FileEntry) string {
+	if f.Binary {
+		return "binary content: content inspection skipped"
+	}
+	return "undecodable content (invalid UTF-8): content inspection skipped"
 }
 
 func hasCppSyntax(header string) bool {
@@ -286,25 +383,25 @@ func hasCppSyntax(header string) bool {
 		strings.Contains(header, "#include <iostream>")
 }
 
-func manifestContextForLang(lang string, inv scanner.RepositoryInventory) string {
-	switch lang {
-	case "Go":
+func manifestContextForLang(id string, inv scanner.RepositoryInventory) string {
+	switch id {
+	case "go":
 		if len(inv.Manifests["go.mod"]) > 0 {
 			return "manifest: go.mod"
 		}
-	case "Rust":
+	case "rust":
 		if len(inv.Manifests["Cargo.toml"]) > 0 {
 			return "manifest: Cargo.toml"
 		}
-	case "Dart":
+	case "dart":
 		if len(inv.Manifests["pubspec.yaml"]) > 0 {
 			return "manifest: pubspec.yaml"
 		}
-	case "Python":
+	case "python":
 		if len(inv.Manifests["pyproject.toml"]) > 0 || len(inv.Manifests["requirements.txt"]) > 0 {
 			return "manifest: python"
 		}
-	case "TypeScript", "JavaScript":
+	case "typescript", "javascript":
 		if len(inv.Manifests["package.json"]) > 0 {
 			return "manifest: package.json"
 		}
@@ -312,6 +409,7 @@ func manifestContextForLang(lang string, inv scanner.RepositoryInventory) string
 	return ""
 }
 
+// detectShebang returns the canonical language ID implied by a shebang line.
 func detectShebang(header string) (string, string) {
 	if !strings.HasPrefix(header, "#!") {
 		return "", ""
@@ -320,22 +418,13 @@ func detectShebang(header string) (string, string) {
 	lower := strings.ToLower(firstLine)
 	switch {
 	case strings.Contains(lower, "python"):
-		return "Python", firstLine
+		return "python", firstLine
 	case strings.Contains(lower, "bash"), strings.Contains(lower, "zsh"), strings.Contains(lower, "/sh"):
-		return "Shell", firstLine
+		return "shell", firstLine
 	case strings.Contains(lower, "node"):
-		return "JavaScript", firstLine
+		return "javascript", firstLine
 	case strings.Contains(lower, "ruby"):
-		return "Ruby", firstLine
+		return "ruby", firstLine
 	}
 	return "", ""
-}
-
-func lookupTier(lang string) int {
-	for _, c := range SupportedLanguages() {
-		if c.Name == lang || (c.Name == "C/C++" && (lang == "C" || lang == "C++")) {
-			return c.Tier
-		}
-	}
-	return 2
 }

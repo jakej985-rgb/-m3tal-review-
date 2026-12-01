@@ -39,7 +39,7 @@ type ExecutionPlan struct {
 func BuildPlan(det language.RepositoryDetection, frameworks []framework.FrameworkInfo, buildSystems []buildsystem.BuildSystemInfo, cfg PlanConfig, catalog []AnalyzerMetadata) ExecutionPlan {
 	detectedLangs := make(map[string]int, len(det.Languages))
 	for _, l := range det.Languages {
-		detectedLangs[strings.ToLower(l.Name)] = l.FileCount
+		detectedLangs[canonicalLanguageKey(l.ID, l.Name)] += l.FileCount
 	}
 	detectedFW := make(map[string]framework.FrameworkInfo, len(frameworks))
 	for _, fw := range frameworks {
@@ -50,12 +50,7 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 		buildNames = append(buildNames, bs.Name)
 	}
 
-	langFilter := make(map[string]bool, len(cfg.LanguageFilter))
-	for _, lf := range cfg.LanguageFilter {
-		if t := strings.TrimSpace(strings.ToLower(lf)); t != "" {
-			langFilter[t] = true
-		}
-	}
+	langFilter := language.NormalizeFilterSet(cfg.LanguageFilter)
 	disabled := make(map[string]bool, len(cfg.DisabledAnalyzers))
 	for _, d := range cfg.DisabledAnalyzers {
 		disabled[d] = true
@@ -70,12 +65,8 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 		SemanticSupport: make(map[string]string),
 	}
 
-	capMatrix := make(map[string]language.LanguageCapability)
-	for _, c := range language.SupportedLanguages() {
-		capMatrix[strings.ToLower(c.Name)] = c
-	}
 	for _, l := range det.Languages {
-		if c, ok := capMatrix[strings.ToLower(l.Name)]; ok && c.Semantic {
+		if caps, ok := language.CapabilitiesFor(canonicalLanguageKey(l.ID, l.Name)); ok && caps.Semantic {
 			plan.SemanticSupport[l.Name] = "supported"
 		} else {
 			plan.SemanticSupport[l.Name] = "pending"
@@ -94,7 +85,7 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 			})
 			continue
 		}
-		if len(langFilter) > 0 && len(a.Languages) > 0 && !matchesAnyIgnoreCase(a.Languages, langFilter) {
+		if len(langFilter) > 0 && len(a.Languages) > 0 && !language.FilterMatches(a.Languages, langFilter) {
 			plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
 				Analyzer: a,
 				Reason:   "excluded by --language filter",
@@ -107,9 +98,13 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 			matchedLang := ""
 			count := 0
 			for _, lang := range a.Languages {
-				if n := detectedLangs[strings.ToLower(lang)]; n > 0 {
-					matchedLang = lang
-					count += n
+				for _, id := range language.ExpandLanguage(lang) {
+					if n := detectedLangs[id]; n > 0 {
+						if matchedLang == "" {
+							matchedLang = lang
+						}
+						count += n
+					}
 				}
 			}
 			if count == 0 {
@@ -169,18 +164,26 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 	return plan
 }
 
+// canonicalLanguageKey resolves an ID or name to its canonical ID, falling
+// back to a lowercase name for identifiers outside the built-in catalog.
+func canonicalLanguageKey(id, name string) string {
+	if id != "" {
+		if canonical, ok := language.CanonicalID(id); ok {
+			return canonical
+		}
+	}
+	if canonical, ok := language.CanonicalID(name); ok {
+		return canonical
+	}
+	if id != "" {
+		return strings.ToLower(id)
+	}
+	return strings.ToLower(name)
+}
+
 func containsIgnoreCase(list []string, target string) bool {
 	for _, item := range list {
 		if strings.EqualFold(item, target) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchesAnyIgnoreCase(list []string, set map[string]bool) bool {
-	for _, item := range list {
-		if set[strings.ToLower(item)] {
 			return true
 		}
 	}
