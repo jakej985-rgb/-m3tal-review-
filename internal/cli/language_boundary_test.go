@@ -3,8 +3,6 @@ package cli
 import (
 	"strings"
 	"testing"
-
-	"github.com/jakej985-rgb/m3tal-review/internal/detection/language"
 )
 
 func TestParseDetectCLIOptionsValidatesLanguage(t *testing.T) {
@@ -25,42 +23,19 @@ func TestParseDetectCLIOptionsValidatesLanguage(t *testing.T) {
 	}
 }
 
-func TestPromoteAmbiguousHeadersSkipsBinary(t *testing.T) {
-	det := language.RepositoryDetection{
-		Files: []language.FileDetection{
-			{Path: "binary.h", Status: language.Binary},
-			{Path: "undecodable.h", Status: language.Binary},
-			{Path: "ambig.h", Status: language.Ambiguous},
-		},
-		Ambiguous: []string{"binary.h", "undecodable.h", "ambig.h"},
-	}
-	promoteAmbiguousHeaders(&det)
-
-	for _, path := range []string{"binary.h", "undecodable.h"} {
-		for _, fd := range det.Files {
-			if fd.Path != path {
-				continue
-			}
-			if fd.Status != language.Binary || fd.Language != "" || fd.LanguageID != "" {
-				t.Fatalf("binary header %s must not be promoted: %+v", path, fd)
-			}
+func TestParseDetectCLIOptionsValidatesAmbiguousHeaderPolicy(t *testing.T) {
+	for _, value := range []string{"skip", "family", "FAMILY"} {
+		opts, err := parseDetectCLIOptions([]string{"--ambiguous-headers", value})
+		if err != nil {
+			t.Fatalf("--ambiguous-headers %q should be accepted: %v", value, err)
+		}
+		if opts.AmbiguousHeaders != "skip" && opts.AmbiguousHeaders != "family" {
+			t.Fatalf("--ambiguous-headers %q normalized to %q", value, opts.AmbiguousHeaders)
 		}
 	}
-	for _, fd := range det.Files {
-		if fd.Path == "ambig.h" {
-			if fd.Status != language.Detected || fd.Language != "C++" || fd.LanguageID != "cpp" {
-				t.Fatalf("ambiguous header should be promoted to C++: %+v", fd)
-			}
-		}
-	}
-	if len(det.Ambiguous) != 2 || det.Ambiguous[0] != "binary.h" || det.Ambiguous[1] != "undecodable.h" {
-		t.Fatalf("promoted headers must leave the ambiguous list, got %v", det.Ambiguous)
-	}
-	if len(det.Languages) != 1 {
-		t.Fatalf("expected one promoted language summary, got %+v", det.Languages)
-	}
-	got := det.Languages[0]
-	if got.ID != "cpp" || got.Name != "C++" || got.Tier != 1 || got.FileCount != 1 {
-		t.Fatalf("unexpected promoted summary: %+v", got)
+	if _, err := parseDetectCLIOptions([]string{"--ambiguous-headers", "all"}); err == nil {
+		t.Fatal("unknown ambiguous-header policies must be rejected")
+	} else if !strings.Contains(err.Error(), "ambiguous-headers") {
+		t.Fatalf("error must name the flag, got %q", err)
 	}
 }

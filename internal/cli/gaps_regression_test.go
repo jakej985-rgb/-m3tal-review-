@@ -67,15 +67,24 @@ func TestReviewPRModeStripsFlag(t *testing.T) {
 	}
 }
 
-func TestRunMultiLangCheckHeaderOnlyRepo(t *testing.T) {
+func TestRunMultiLangCheckHeaderOnlyRepoStaysAmbiguous(t *testing.T) {
 	tmp := t.TempDir()
 	header := "#ifndef DEMO_H\n#define DEMO_H\nvoid copy_it(char *dst, const char *src) { strcpy(dst, src); }\n#endif\n"
 	if err := os.WriteFile(filepath.Join(tmp, "demo.h"), []byte(header), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := runMultiLangCheckCommand([]string{tmp})
-	if err == nil || !strings.Contains(err.Error(), "finding(s) detected") {
-		t.Fatalf("expected header-only repo to run lang-cpp and detect finding, got: %v", err)
+	out, err := captureStdout(func() error {
+		return runMultiLangCheckCommand([]string{"--format", "json", tmp})
+	})
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Fatalf("expected header-only repo to remain explicitly ambiguous, got: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `"ambiguous_files"`) || !strings.Contains(out, `"path": "demo.h"`) ||
+		!strings.Contains(out, `"family": "c-family"`) || !strings.Contains(out, `"unresolved_ambiguous_files"`) {
+		t.Fatalf("check JSON must preserve the ambiguous file classification:\n%s", out)
+	}
+	if strings.Contains(out, `"lang-cpp"`) {
+		t.Fatalf("default check must not force an ambiguous header into lang-cpp:\n%s", out)
 	}
 }
 

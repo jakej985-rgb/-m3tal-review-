@@ -141,6 +141,16 @@ func (c *ResultCache) key(analyzerID, configKey string, files []TargetFile) stri
 		h.Write([]byte{0})
 		h.Write([]byte(f.LanguageID))
 		h.Write([]byte{0})
+		h.Write([]byte(f.Status))
+		h.Write([]byte{0})
+		h.Write([]byte(f.AmbiguousFamily))
+		h.Write([]byte{0})
+		h.Write([]byte(strconv.FormatFloat(f.Confidence, 'g', -1, 64)))
+		h.Write([]byte{0})
+		for _, evidence := range f.Evidence {
+			h.Write([]byte(evidence))
+			h.Write([]byte{0})
+		}
 		if f.Region != nil {
 			h.Write([]byte(strconv.Itoa(f.Region.StartByte)))
 			h.Write([]byte{':'})

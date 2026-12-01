@@ -271,12 +271,18 @@ func classifyFile(f scanner.FileEntry, inv scanner.RepositoryInventory, cfg Dete
 			status = Binary
 			ev = append(ev, contentUnusableEvidence(f))
 		}
-		return FileDetection{
+		fd := FileDetection{
 			Path:       f.Path,
 			Status:     status,
 			Confidence: 0.5,
 			Evidence:   ev,
 		}
+		if status == Ambiguous {
+			// The file is not assigned to C or C++, but a complete C/C++ family
+			// analyzer may opt in to it under an explicit policy.
+			fd.AmbiguousFamily = FamilyC
+		}
+		return fd
 	}
 
 	// 4. File extensions (Medium priority)

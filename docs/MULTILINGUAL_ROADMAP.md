@@ -66,6 +66,13 @@ Known manifest filenames are classified by the manifest they name, not by their 
 extension. Override targets that do not resolve to a registered language are rejected with an
 actionable warning instead of creating an ad-hoc language bucket.
 
+Unresolved headers stay unresolved through `detect`, `plan`, and `check`: an ambiguous `.h`
+is never promoted to C++, and `check` reports it as not analyzed (a non-clean result) until
+the user resolves it with an explicit `language_overrides` entry. A complete C/C++ family
+analyzer may receive unresolved headers only with the explicit
+`--ambiguous-headers=family` policy; confidence, evidence, and family metadata remain on
+the analyzer input. Partial C-only or C++-only analyzers never receive them.
+
 Embedded languages (inline HTML scripts and GitHub Actions `run:` steps) are recorded as
 regions of the host file, never as standalone files. Each region carries a registered
 language ID, 0-based byte offsets with an exclusive end, and 1-based line/column

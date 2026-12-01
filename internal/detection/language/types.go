@@ -24,6 +24,12 @@ type FileDetection struct {
 	Status             DetectionStatus  `json:"status"`
 	IsManifest         bool             `json:"is_manifest,omitempty"`
 	Evidence           []string         `json:"evidence,omitempty"`
+	// AmbiguousFamily names the language family a file could belong to when
+	// its status is Ambiguous. It is empty when the ambiguity cannot be
+	// attributed to a single family. The family is metadata only: it never
+	// assigns a language or makes the file eligible for a language-specific
+	// analyzer without an explicit policy.
+	AmbiguousFamily string `json:"ambiguous_family,omitempty"`
 }
 
 // EmbeddedRegion describes a contiguous region of a host file whose content is

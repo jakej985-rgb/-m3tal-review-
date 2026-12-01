@@ -52,6 +52,14 @@ type TargetFile struct {
 	Embedded   []language.EmbeddedRegion
 	Region     *language.EmbeddedRegion
 	Content    string
+	// Status, Confidence, Evidence, and AmbiguousFamily retain the detector's
+	// classification on the analyzer input. A family analyzer receiving an
+	// unresolved header under an explicit policy can therefore see that the
+	// file is still ambiguous rather than treating it as a resolved C++ file.
+	Status          language.DetectionStatus
+	Confidence      float64
+	Evidence        []string
+	AmbiguousFamily string
 }
 
 // Request is the input passed to an Analyzer.
@@ -158,7 +166,7 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 			mu.Unlock()
 			continue
 		}
-		targetFiles := selectFilesForAnalyzer(planned.Analyzer, files, byLang, embeddedByLang, fwRoots)
+		targetFiles := selectFilesForAnalyzer(planned.Analyzer, files, byLang, embeddedByLang, fwRoots, plan.AllowsAmbiguousFamily())
 		wg.Add(1)
 		go func(an Analyzer, tf []TargetFile) {
 			defer wg.Done()
@@ -211,7 +219,7 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 	return rep
 }
 
-func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, byLang, embeddedByLang map[string][]TargetFile, fwRoots map[string][]string) []TargetFile {
+func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, byLang, embeddedByLang map[string][]TargetFile, fwRoots map[string][]string, allowAmbiguousFamily bool) []TargetFile {
 	if len(meta.Languages) == 0 {
 		if meta.Kind == planning.KindInfrastructure {
 			return filterInfraFiles(meta.ID, all)
@@ -259,6 +267,16 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 				for _, f := range embeddedByLang[key] {
 					add(f)
 				}
+			}
+		}
+	}
+	if allowAmbiguousFamily && len(meta.Languages) > 0 {
+		for _, f := range all {
+			if f.Status != language.Ambiguous || f.AmbiguousFamily == "" {
+				continue
+			}
+			if language.DeclaresFamily(meta.Languages, f.AmbiguousFamily) {
+				add(f)
 			}
 		}
 	}
