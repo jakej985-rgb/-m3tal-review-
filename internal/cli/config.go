@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/review"
-	"github.com/jakej985-rgb/m3tal-review/internal/review/language"
+	reviewlanguage "github.com/jakej985-rgb/m3tal-review/internal/review/language"
 )
 
 // userConfig holds repository-independent defaults from
@@ -205,9 +205,12 @@ func applyUserConfigAudit(options *auditOptions, cfg userConfig) error {
 	return applySemanticUserConfig(&options.Semantic, cfg.Semantic, options.seen)
 }
 
-// initLanguageOverrides loads language_overrides from user config, repo config (.m3tal-review-config.json),
-// and policy (.m3tal-review-policy.json), and registers them with package language.
-func initLanguageOverrides(repositoryRoot string) {
+// loadLanguageOverrides loads language_overrides from user config, repo config
+// (.m3tal-review-config.json), and policy (.m3tal-review-policy.json), with
+// later sources taking precedence. Detection and planning use the returned map;
+// the legacy review language checker is updated separately by
+// initLanguageOverrides.
+func loadLanguageOverrides(repositoryRoot string) map[string]string {
 	overrides := make(map[string]string)
 
 	// 1. User config
@@ -239,5 +242,11 @@ func initLanguageOverrides(repositoryRoot string) {
 		}
 	}
 
-	language.SetDefaultOverrides(overrides)
+	return overrides
+}
+
+// initLanguageOverrides registers the same overrides with the legacy review
+// language checker used by the review and audit pipelines.
+func initLanguageOverrides(repositoryRoot string) {
+	reviewlanguage.SetDefaultOverrides(loadLanguageOverrides(repositoryRoot))
 }

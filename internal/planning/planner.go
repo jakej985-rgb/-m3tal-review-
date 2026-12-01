@@ -2,6 +2,7 @@ package planning
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/detection/buildsystem"
@@ -14,6 +15,46 @@ type PlanConfig struct {
 	Profile           string
 	LanguageFilter    []string
 	DisabledAnalyzers []string
+	// AmbiguousHeaderPolicy controls whether unresolved headers may be routed
+	// to complete language-family analyzers. The default is "skip"; "family"
+	// is the explicit opt-in.
+	AmbiguousHeaderPolicy string
+}
+
+const (
+	AmbiguousHeadersSkip   = "skip"
+	AmbiguousHeadersFamily = "family"
+)
+
+// ParseAmbiguousHeaderPolicy validates and canonicalizes a policy string.
+// Only "skip" (the default) and "family" are accepted.
+func ParseAmbiguousHeaderPolicy(policy string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case "", AmbiguousHeadersSkip:
+		return AmbiguousHeadersSkip, nil
+	case AmbiguousHeadersFamily:
+		return AmbiguousHeadersFamily, nil
+	default:
+		return "", fmt.Errorf("invalid ambiguous header policy %q (expected %q or %q)", policy, AmbiguousHeadersSkip, AmbiguousHeadersFamily)
+	}
+}
+
+// NormalizeAmbiguousHeaderPolicy resolves the policy string, defaulting to
+// skip so an omitted or malformed policy can never silently broaden routing.
+func NormalizeAmbiguousHeaderPolicy(policy string) string {
+	normalized, err := ParseAmbiguousHeaderPolicy(policy)
+	if err != nil {
+		return AmbiguousHeadersSkip
+	}
+	return normalized
+}
+
+// AmbiguousFile describes an unresolved file that was not assigned a language.
+type AmbiguousFile struct {
+	Path       string   `json:"path"`
+	Confidence float64  `json:"confidence"`
+	Evidence   []string `json:"evidence,omitempty"`
+	Family     string   `json:"family,omitempty"`
 }
 
 // PlannedAnalyzer represents an analyzer selected to run with its rationale.
@@ -33,6 +74,18 @@ type ExecutionPlan struct {
 	Selected        []PlannedAnalyzer `json:"selected"`
 	Skipped         []SkippedAnalyzer `json:"skipped"`
 	SemanticSupport map[string]string `json:"semantic_support"`
+	// AmbiguousFiles preserves unresolved detections so plan output never
+	// makes them disappear.
+	AmbiguousFiles []AmbiguousFile `json:"ambiguous_files,omitempty"`
+	// AmbiguousHeaderPolicy is the explicit routing policy for ambiguous
+	// headers: "skip" by default, or "family" when opted in.
+	AmbiguousHeaderPolicy string `json:"ambiguous_header_policy"`
+}
+
+// AllowsAmbiguousFamily reports whether complete language-family analyzers may
+// receive unresolved headers under this plan.
+func (p ExecutionPlan) AllowsAmbiguousFamily() bool {
+	return NormalizeAmbiguousHeaderPolicy(p.AmbiguousHeaderPolicy) == AmbiguousHeadersFamily
 }
 
 // BuildPlan selects applicable analyzers based on repository detection, frameworks, build systems, and config.
@@ -64,10 +117,30 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 	if profile == "" {
 		profile = "fast"
 	}
+	policy := NormalizeAmbiguousHeaderPolicy(cfg.AmbiguousHeaderPolicy)
 
+	ambiguousByFamily := make(map[string]int)
 	plan := ExecutionPlan{
-		SemanticSupport: make(map[string]string),
+		SemanticSupport:       make(map[string]string),
+		AmbiguousHeaderPolicy: policy,
 	}
+	for _, fd := range det.Files {
+		if fd.Status != language.Ambiguous {
+			continue
+		}
+		plan.AmbiguousFiles = append(plan.AmbiguousFiles, AmbiguousFile{
+			Path:       fd.Path,
+			Confidence: fd.Confidence,
+			Evidence:   append([]string(nil), fd.Evidence...),
+			Family:     fd.AmbiguousFamily,
+		})
+		if fd.AmbiguousFamily != "" {
+			ambiguousByFamily[fd.AmbiguousFamily]++
+		}
+	}
+	sort.Slice(plan.AmbiguousFiles, func(i, j int) bool {
+		return plan.AmbiguousFiles[i].Path < plan.AmbiguousFiles[j].Path
+	})
 
 	for _, l := range det.Languages {
 		if caps, ok := language.CapabilitiesFor(canonicalLanguageKey(l.ID, l.Name)); ok && caps.Semantic {
@@ -118,14 +191,32 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 					}
 				}
 			}
-			if count == 0 && embeddedCount == 0 {
+			// Match the family once: the same count feeds routing under the
+			// explicit family policy and the skip diagnostic under skip.
+			ambigFamily, ambigFamilyCount := matchingAmbiguousFamily(a.Languages, ambiguousByFamily)
+			ambigCount := 0
+			if policy == AmbiguousHeadersFamily {
+				ambigCount = ambigFamilyCount
+			}
+			if count == 0 && embeddedCount == 0 && ambigCount == 0 {
+				reason := fmt.Sprintf("no %s files detected", strings.Join(a.Languages, "/"))
+				if ambigFamilyCount > 0 {
+					reason += fmt.Sprintf("; %d ambiguous header(s) left unresolved (use --ambiguous-headers=family or an explicit language override)", ambigFamilyCount)
+				}
 				plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
 					Analyzer: a,
-					Reason:   fmt.Sprintf("no %s files detected", strings.Join(a.Languages, "/")),
+					Reason:   reason,
 				})
 				continue
 			}
-			if count == 0 && !a.SupportsEmbedded() {
+			if count == 0 && embeddedCount == 0 && ambigCount > 0 {
+				plan.Selected = append(plan.Selected, PlannedAnalyzer{
+					Analyzer: a,
+					Reason:   fmt.Sprintf("%d ambiguous %s header(s) allowed by explicit family policy", ambigCount, ambigFamily),
+				})
+				continue
+			}
+			if count == 0 && !a.SupportsEmbedded() && ambigCount == 0 {
 				plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
 					Analyzer: a,
 					Reason:   fmt.Sprintf("only embedded %s content detected; analyzer does not declare embedded scope", matchedLang),
@@ -137,6 +228,9 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 				reason = fmt.Sprintf("embedded %s in %d host file(s)", matchedLang, embeddedCount)
 			} else if embeddedCount > 0 {
 				reason = fmt.Sprintf("detected %d %s file(s); embedded in %d host file(s)", count, matchedLang, embeddedCount)
+			}
+			if ambigCount > 0 {
+				reason += fmt.Sprintf("; %d ambiguous %s header(s) allowed by explicit family policy", ambigCount, ambigFamily)
 			}
 			plan.Selected = append(plan.Selected, PlannedAnalyzer{
 				Analyzer: a,
@@ -203,6 +297,23 @@ func canonicalLanguageKey(id, name string) string {
 		return strings.ToLower(id)
 	}
 	return strings.ToLower(name)
+}
+
+// matchingAmbiguousFamily returns the family an analyzer fully covers and the
+// number of unresolved files in that family. Partial claims (C-only or
+// C++-only) never match.
+func matchingAmbiguousFamily(declared []string, counts map[string]int) (string, int) {
+	families := make([]string, 0, len(counts))
+	for family := range counts {
+		families = append(families, family)
+	}
+	sort.Strings(families)
+	for _, family := range families {
+		if counts[family] > 0 && language.DeclaresFamily(declared, family) {
+			return family, counts[family]
+		}
+	}
+	return "", 0
 }
 
 func containsIgnoreCase(list []string, target string) bool {

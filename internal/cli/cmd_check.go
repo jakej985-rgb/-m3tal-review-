@@ -19,17 +19,19 @@ import (
 )
 
 type detectCLIOptions struct {
-	Target   string
-	Format   string
-	Profile  string
-	Language []string
+	Target           string
+	Format           string
+	Profile          string
+	Language         []string
+	AmbiguousHeaders string
 }
 
 func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
 	opts := detectCLIOptions{
-		Target:  ".",
-		Format:  "text",
-		Profile: "fast",
+		Target:           ".",
+		Format:           "text",
+		Profile:          "fast",
+		AmbiguousHeaders: planning.AmbiguousHeadersSkip,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -50,6 +52,11 @@ func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
 		case strings.HasPrefix(arg, "--language="):
 			_, v, _ := strings.Cut(arg, "=")
 			opts.Language = append(opts.Language, strings.Split(v, ",")...)
+		case arg == "--ambiguous-headers" && i+1 < len(args):
+			i++
+			opts.AmbiguousHeaders = args[i]
+		case strings.HasPrefix(arg, "--ambiguous-headers="):
+			_, opts.AmbiguousHeaders, _ = strings.Cut(arg, "=")
 		case !strings.HasPrefix(arg, "-"):
 			opts.Target = arg
 		default:
@@ -62,6 +69,11 @@ func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
 	if err := language.ValidateLanguageFilter(opts.Language); err != nil {
 		return opts, err
 	}
+	policy, err := planning.ParseAmbiguousHeaderPolicy(opts.AmbiguousHeaders)
+	if err != nil {
+		return opts, fmt.Errorf("--ambiguous-headers: %w", err)
+	}
+	opts.AmbiguousHeaders = policy
 	return opts, nil
 }
 
@@ -96,7 +108,7 @@ func runDetectCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	det := language.Detect(inv, language.DetectConfig{})
+	det := language.Detect(inv, language.DetectConfig{Overrides: loadLanguageOverrides(inv.Root)})
 	fws := framework.Detect(inv)
 	builds := buildsystem.Detect(inv)
 
@@ -118,6 +130,7 @@ func runDetectCommand(args []string) error {
 			fmt.Printf("  %-14s %4d host file(s), %3d region(s)  confidence=%.2f\n", l.Name, l.FileCount, l.RegionCount, l.Confidence)
 		}
 	}
+	printAmbiguousFiles(det, nil)
 	if len(fws) > 0 {
 		fmt.Println("Detected frameworks & infrastructure:")
 		for _, f := range fws {
@@ -182,12 +195,13 @@ func runExplainCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	det := language.Detect(inv, language.DetectConfig{})
+	det := language.Detect(inv, language.DetectConfig{Overrides: loadLanguageOverrides(inv.Root)})
 	fws := framework.Detect(inv)
 	builds := buildsystem.Detect(inv)
 	plan := planning.BuildPlan(det, fws, builds, planning.PlanConfig{
-		Profile:        opts.Profile,
-		LanguageFilter: opts.Language,
+		Profile:               opts.Profile,
+		LanguageFilter:        opts.Language,
+		AmbiguousHeaderPolicy: opts.AmbiguousHeaders,
 	}, registry.New().Catalog())
 
 	if opts.Format == "json" {
@@ -201,6 +215,8 @@ func runExplainCommand(args []string) error {
 	for _, sk := range plan.Skipped {
 		fmt.Printf("  [ ] %-28s (%s)\n", sk.Analyzer.Name, sk.Reason)
 	}
+	fmt.Printf("Ambiguous header policy: %s\n", plan.AmbiguousHeaderPolicy)
+	printAmbiguousPlanFiles(plan)
 	return nil
 }
 
@@ -217,15 +233,15 @@ func runMultiLangCheckCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	det := language.Detect(inv, language.DetectConfig{})
-	promoteAmbiguousHeaders(&det)
+	det := language.Detect(inv, language.DetectConfig{Overrides: loadLanguageOverrides(inv.Root)})
 	fws := framework.Detect(inv)
 	builds := buildsystem.Detect(inv)
 
 	reg := registry.New()
 	plan := planning.BuildPlan(det, fws, builds, planning.PlanConfig{
-		Profile:        opts.Profile,
-		LanguageFilter: opts.Language,
+		Profile:               opts.Profile,
+		LanguageFilter:        opts.Language,
+		AmbiguousHeaderPolicy: opts.AmbiguousHeaders,
 	}, reg.Catalog())
 
 	langByPath := make(map[string]language.FileDetection, len(det.Files))
@@ -250,40 +266,60 @@ func runMultiLangCheckCommand(args []string) error {
 		}
 		totalBytes += int64(len(data))
 		fd := langByPath[f.Path]
-		lang := fd.Language
-		langID := fd.LanguageID
-		if lang == "" && fd.Status == language.Ambiguous && strings.EqualFold(filepath.Ext(f.Path), ".h") {
-			lang = "C++"
-			langID = "cpp"
-		}
 		targetFiles = append(targetFiles, analyzers.TargetFile{
-			Path:       f.Path,
-			Language:   lang,
-			LanguageID: langID,
-			Embedded:   fd.Embedded,
-			Content:    string(data),
+			Path:            f.Path,
+			Language:        fd.Language,
+			LanguageID:      fd.LanguageID,
+			Embedded:        fd.Embedded,
+			Content:         string(data),
+			Status:          fd.Status,
+			Confidence:      fd.Confidence,
+			Evidence:        fd.Evidence,
+			AmbiguousFamily: fd.AmbiguousFamily,
 		})
 	}
 
 	cachePath := filepath.Join(inv.Root, ".m3tal-review", "cache", "analyzers.json")
 	cache := analyzers.LoadResultCache(version, cachePath)
-	configKey := fmt.Sprintf("profile=%s;lang=%s", opts.Profile, strings.Join(opts.Language, ","))
+	configKey := fmt.Sprintf("profile=%s;lang=%s;ambiguous_headers=%s", opts.Profile, strings.Join(opts.Language, ","), plan.AmbiguousHeaderPolicy)
 	rep := reg.RunPlan(context.Background(), plan, inv.Root, targetFiles, det, fws, configKey, cache)
 	_ = cache.Save(cachePath)
-	if len(skippedFiles) > 0 {
+
+	unresolvedAmbiguous := unresolvedAmbiguousFiles(plan)
+	analyzersIncomplete := rep.Incomplete
+	if len(skippedFiles) > 0 || len(unresolvedAmbiguous) > 0 {
 		rep.Incomplete = true
 	}
 	if opts.Format == "json" {
 		if err := printJSON(struct {
-			Analyzers    []string                   `json:"analyzers"`
-			Statuses     []analyzers.AnalyzerStatus `json:"statuses"`
-			Incomplete   bool                       `json:"incomplete,omitempty"`
-			SkippedFiles []string                   `json:"skipped_files,omitempty"`
-			Findings     []review.Finding           `json:"findings"`
-		}{Analyzers: rep.RanIDs, Statuses: rep.Statuses, Incomplete: rep.Incomplete, SkippedFiles: skippedFiles, Findings: rep.Findings}); err != nil {
+			Analyzers                []string                   `json:"analyzers"`
+			Statuses                 []analyzers.AnalyzerStatus `json:"statuses"`
+			Incomplete               bool                       `json:"incomplete,omitempty"`
+			SkippedFiles             []string                   `json:"skipped_files,omitempty"`
+			AmbiguousFiles           []planning.AmbiguousFile   `json:"ambiguous_files,omitempty"`
+			UnresolvedAmbiguousFiles []string                   `json:"unresolved_ambiguous_files,omitempty"`
+			AmbiguousHeaderPolicy    string                     `json:"ambiguous_header_policy"`
+			Findings                 []review.Finding           `json:"findings"`
+		}{
+			Analyzers:                rep.RanIDs,
+			Statuses:                 rep.Statuses,
+			Incomplete:               rep.Incomplete,
+			SkippedFiles:             skippedFiles,
+			AmbiguousFiles:           plan.AmbiguousFiles,
+			UnresolvedAmbiguousFiles: unresolvedAmbiguous,
+			AmbiguousHeaderPolicy:    plan.AmbiguousHeaderPolicy,
+			Findings:                 rep.Findings,
+		}); err != nil {
 			return err
 		}
 	} else {
+		printAmbiguousFiles(det, unresolvedAmbiguous)
+		if len(det.Ambiguous) > 0 {
+			fmt.Printf("Ambiguous header policy: %s\n", plan.AmbiguousHeaderPolicy)
+			if len(unresolvedAmbiguous) > 0 {
+				fmt.Println("Resolve unresolved ambiguous files with language_overrides (for example {\".h\": \"cpp\"}) or pass --ambiguous-headers=family.")
+			}
+		}
 		fmt.Printf("Ran %d analyzer(s), found %d issue(s).\n", len(rep.RanIDs), len(rep.Findings))
 		for _, f := range rep.Findings {
 			fmt.Printf("%s:%d [%s] %s: %s\n", f.File, f.Line, f.Severity, f.Rule, f.Message)
@@ -293,7 +329,17 @@ func runMultiLangCheckCommand(args []string) error {
 		}
 	}
 	if rep.Incomplete {
-		return fmt.Errorf("check incomplete: one or more analyzers failed, were missing, or files were skipped")
+		reasons := make([]string, 0, 3)
+		if analyzersIncomplete {
+			reasons = append(reasons, "one or more analyzers failed or were missing")
+		}
+		if len(skippedFiles) > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d file(s) were skipped by size limits", len(skippedFiles)))
+		}
+		if len(unresolvedAmbiguous) > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d ambiguous file(s) were not analyzed", len(unresolvedAmbiguous)))
+		}
+		return fmt.Errorf("check incomplete: %s", strings.Join(reasons, "; "))
 	}
 	if len(rep.Findings) > 0 {
 		return fmt.Errorf("check failed: %d finding(s) detected", len(rep.Findings))
@@ -301,48 +347,62 @@ func runMultiLangCheckCommand(args []string) error {
 	return nil
 }
 
-func promoteAmbiguousHeaders(det *language.RepositoryDetection) {
-	if det == nil {
-		return
-	}
-	promoted := 0
-	promotedPaths := make(map[string]bool)
-	for i := range det.Files {
-		fd := &det.Files[i]
-		if fd.Status == language.Ambiguous && fd.Language == "" && strings.EqualFold(filepath.Ext(fd.Path), ".h") {
-			fd.Language = "C++"
-			fd.LanguageID = "cpp"
-			fd.Status = language.Detected
-			promotedPaths[fd.Path] = true
-			promoted++
-		}
-	}
-	if promoted == 0 {
-		return
-	}
-	// Promoted files are no longer ambiguous, so keep the aggregate lists
-	// consistent with per-file statuses.
-	if len(det.Ambiguous) > 0 {
-		remaining := make([]string, 0, len(det.Ambiguous))
-		for _, path := range det.Ambiguous {
-			if !promotedPaths[path] {
-				remaining = append(remaining, path)
+// unresolvedAmbiguousFiles returns ambiguous detections that no selected
+// analyzer is allowed to receive. A complete family analyzer covers ambiguity
+// only when the plan explicitly opts into the family policy.
+func unresolvedAmbiguousFiles(plan planning.ExecutionPlan) []string {
+	var uncovered []string
+	for _, f := range plan.AmbiguousFiles {
+		covered := false
+		if f.Family != "" && plan.AllowsAmbiguousFamily() {
+			for _, selected := range plan.Selected {
+				if language.DeclaresFamily(selected.Analyzer.Languages, f.Family) {
+					covered = true
+					break
+				}
 			}
 		}
-		det.Ambiguous = remaining
-	}
-	for i := range det.Languages {
-		if det.Languages[i].Name == "C++" {
-			det.Languages[i].FileCount += promoted
-			return
+		if !covered {
+			uncovered = append(uncovered, f.Path)
 		}
 	}
-	det.Languages = append(det.Languages, language.LanguageInfo{
-		ID:         "cpp",
-		Name:       "C++",
-		Tier:       1,
-		FileCount:  promoted,
-		Confidence: 0.6,
-		Evidence:   []string{"ambiguous .h header fallback"},
-	})
+	return uncovered
+}
+
+// printAmbiguousFiles keeps unresolved classifications visible in human output.
+// A non-nil unresolved list marks the files that were not analyzed.
+func printAmbiguousFiles(det language.RepositoryDetection, unresolved []string) {
+	if len(det.Ambiguous) == 0 {
+		return
+	}
+	byPath := make(map[string]language.FileDetection, len(det.Files))
+	for _, fd := range det.Files {
+		byPath[fd.Path] = fd
+	}
+	notAnalyzed := make(map[string]bool, len(unresolved))
+	for _, path := range unresolved {
+		notAnalyzed[path] = true
+	}
+	fmt.Printf("Ambiguous files (%d):\n", len(det.Ambiguous))
+	for _, path := range det.Ambiguous {
+		fd := byPath[path]
+		suffix := ""
+		if unresolved != nil && notAnalyzed[path] {
+			suffix = " [not analyzed]"
+		}
+		fmt.Printf("  %-40s confidence=%.2f  %s%s\n", path, fd.Confidence, strings.Join(fd.Evidence, "; "), suffix)
+	}
+}
+
+func printAmbiguousPlanFiles(plan planning.ExecutionPlan) {
+	if len(plan.AmbiguousFiles) == 0 {
+		return
+	}
+	fmt.Printf("Ambiguous files (%d):\n", len(plan.AmbiguousFiles))
+	for _, f := range plan.AmbiguousFiles {
+		fmt.Printf("  %-40s confidence=%.2f  %s\n", f.Path, f.Confidence, strings.Join(f.Evidence, "; "))
+	}
+	if plan.AmbiguousHeaderPolicy == planning.AmbiguousHeadersSkip {
+		fmt.Println("Resolve with an explicit language override or pass --ambiguous-headers=family to allow complete C/C++ family analyzers.")
+	}
 }
