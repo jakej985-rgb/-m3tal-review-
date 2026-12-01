@@ -1,5 +1,13 @@
 package planning
 
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/jakej985-rgb/m3tal-review/internal/detection/language"
+)
+
 // AnalyzerKind classifies an analyzer's role in the system.
 type AnalyzerKind string
 
@@ -22,6 +30,30 @@ type AnalyzerMetadata struct {
 	Profiles     []string     `json:"profiles,omitempty"`
 	Capabilities []string     `json:"capabilities,omitempty"`
 	Description  string       `json:"description"`
+}
+
+// ValidateAnalyzerLanguages verifies that every declared analyzer language
+// resolves to a canonical language or a declared family. An unregistered name
+// would silently make an analyzer unselectable, so built-in metadata is
+// validated at registry construction.
+func ValidateAnalyzerLanguages(metas []AnalyzerMetadata) error {
+	var problems []string
+	for _, m := range metas {
+		for _, lang := range m.Languages {
+			// NormalizeFilter accepts language IDs/aliases and family keys/labels
+			// using the same normalization as selection, so anything that passes
+			// validation is guaranteed to expand to at least one language.
+			if _, ok := language.NormalizeFilter(lang); ok {
+				continue
+			}
+			problems = append(problems, fmt.Sprintf("analyzer %q declares unregistered language %q", m.ID, lang))
+		}
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return fmt.Errorf("invalid analyzer metadata:\n  - %s", strings.Join(problems, "\n  - "))
 }
 
 // DefaultAnalyzers returns the built-in analyzer catalog.

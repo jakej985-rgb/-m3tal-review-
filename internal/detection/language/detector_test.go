@@ -3,6 +3,7 @@ package language
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/repository/scanner"
@@ -47,8 +48,10 @@ func TestMultiEvidenceLanguageDetection(t *testing.T) {
 	if got := byPath["Dockerfile"]; got.Status != Detected || got.Language != "Dockerfile" {
 		t.Errorf("expected Dockerfile detection, got %+v", got)
 	}
-	if got := byPath["data.xyz"]; got.Status != Detected || got.Language != "CustomDSL" {
-		t.Errorf("expected explicit override for data.xyz, got %+v", got)
+	if got := byPath["data.xyz"]; got.Status != Unknown {
+		t.Errorf("expected an unregistered override target to be unknown, got %+v", got)
+	} else if !strings.Contains(strings.Join(got.Evidence, " "), "unregistered language") {
+		t.Errorf("expected actionable unregistered-override evidence, got %v", got.Evidence)
 	}
 	if got := byPath[".github/workflows/ci.yml"]; len(got.SecondaryLanguages) == 0 || got.SecondaryLanguages[0] != "Shell" {
 		t.Errorf("expected secondary Shell language in workflow, got %+v", got)

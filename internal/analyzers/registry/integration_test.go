@@ -56,10 +56,11 @@ func TestMixedLanguageEndToEndPipelineAndCache(t *testing.T) {
 		}
 		fd := langByPath[f.Path]
 		targetFiles = append(targetFiles, analyzers.TargetFile{
-			Path:      f.Path,
-			Language:  fd.Language,
-			Secondary: fd.SecondaryLanguages,
-			Content:   string(data),
+			Path:       f.Path,
+			Language:   fd.Language,
+			LanguageID: fd.LanguageID,
+			Secondary:  fd.SecondaryLanguages,
+			Content:    string(data),
 		})
 	}
 

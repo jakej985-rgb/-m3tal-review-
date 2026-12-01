@@ -59,6 +59,9 @@ func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
 	if opts.Format != "text" && opts.Format != "json" {
 		return opts, fmt.Errorf("invalid --format %q (expected text or json)", opts.Format)
 	}
+	if err := language.ValidateLanguageFilter(opts.Language); err != nil {
+		return opts, err
+	}
 	return opts, nil
 }
 
@@ -148,24 +151,10 @@ func runAnalyzersCommand(args []string) error {
 	}
 	all := registry.New().Catalog()
 	var filtered []planning.AnalyzerMetadata
-	langSet := make(map[string]bool, len(opts.Language))
-	for _, l := range opts.Language {
-		if t := strings.TrimSpace(strings.ToLower(l)); t != "" {
-			langSet[t] = true
-		}
-	}
+	langSet := language.NormalizeFilterSet(opts.Language)
 	for _, a := range all {
-		if len(langSet) > 0 {
-			matched := false
-			for _, l := range a.Languages {
-				if langSet[strings.ToLower(l)] {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				continue
-			}
+		if len(langSet) > 0 && !language.FilterMatches(a.Languages, langSet) {
+			continue
 		}
 		filtered = append(filtered, a)
 	}
@@ -256,14 +245,17 @@ func runMultiLangCheckCommand(args []string) error {
 		totalBytes += int64(len(data))
 		fd := langByPath[f.Path]
 		lang := fd.Language
-		if lang == "" && strings.EqualFold(filepath.Ext(f.Path), ".h") {
+		langID := fd.LanguageID
+		if lang == "" && fd.Status == language.Ambiguous && strings.EqualFold(filepath.Ext(f.Path), ".h") {
 			lang = "C++"
+			langID = "cpp"
 		}
 		targetFiles = append(targetFiles, analyzers.TargetFile{
-			Path:      f.Path,
-			Language:  lang,
-			Secondary: fd.SecondaryLanguages,
-			Content:   string(data),
+			Path:       f.Path,
+			Language:   lang,
+			LanguageID: langID,
+			Secondary:  fd.SecondaryLanguages,
+			Content:    string(data),
 		})
 	}
 
@@ -308,16 +300,30 @@ func promoteAmbiguousHeaders(det *language.RepositoryDetection) {
 		return
 	}
 	promoted := 0
+	promotedPaths := make(map[string]bool)
 	for i := range det.Files {
 		fd := &det.Files[i]
-		if fd.Language == "" && strings.EqualFold(filepath.Ext(fd.Path), ".h") {
+		if fd.Status == language.Ambiguous && fd.Language == "" && strings.EqualFold(filepath.Ext(fd.Path), ".h") {
 			fd.Language = "C++"
+			fd.LanguageID = "cpp"
 			fd.Status = language.Detected
+			promotedPaths[fd.Path] = true
 			promoted++
 		}
 	}
 	if promoted == 0 {
 		return
+	}
+	// Promoted files are no longer ambiguous, so keep the aggregate lists
+	// consistent with per-file statuses.
+	if len(det.Ambiguous) > 0 {
+		remaining := make([]string, 0, len(det.Ambiguous))
+		for _, path := range det.Ambiguous {
+			if !promotedPaths[path] {
+				remaining = append(remaining, path)
+			}
+		}
+		det.Ambiguous = remaining
 	}
 	for i := range det.Languages {
 		if det.Languages[i].Name == "C++" {
@@ -326,8 +332,9 @@ func promoteAmbiguousHeaders(det *language.RepositoryDetection) {
 		}
 	}
 	det.Languages = append(det.Languages, language.LanguageInfo{
+		ID:         "cpp",
 		Name:       "C++",
-		Tier:       2,
+		Tier:       1,
 		FileCount:  promoted,
 		Confidence: 0.6,
 		Evidence:   []string{"ambiguous .h header fallback"},

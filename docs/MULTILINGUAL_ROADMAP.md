@@ -56,7 +56,15 @@ Languages are identified using multiple evidence sources (never just extensions)
 | Content inspection | Syntax and recognizable patterns | Supporting |
 | Directory context | Files within a known project | Supporting |
 
-Statuses: `detected | ambiguous | unknown | excluded`. Every detection records `Confidence` and `Evidence`.
+Statuses: `detected | ambiguous | binary | unknown | excluded`. Every detection records `Confidence` and `Evidence`.
+
+Binary or invalid-UTF-8 files are never classified by content sniffing: they are reported
+with the `binary` status, listed under `binary` in `detect` JSON, and excluded from language
+source counts. When an extension and a shebang disagree, the file is reported as `ambiguous`
+with both signals recorded in `evidence` rather than silently resolved by a fixed priority.
+Known manifest filenames are classified by the manifest they name, not by their format
+extension. Override targets that do not resolve to a registered language are rejected with an
+actionable warning instead of creating an ad-hoc language bucket.
 
 ---
 

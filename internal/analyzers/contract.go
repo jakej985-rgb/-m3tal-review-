@@ -42,10 +42,11 @@ type ExecutionReport struct {
 
 // TargetFile represents a single file handed to an analyzer.
 type TargetFile struct {
-	Path      string
-	Language  string
-	Secondary []string
-	Content   string
+	Path       string
+	Language   string
+	LanguageID string
+	Secondary  []string
+	Content    string
 }
 
 // Request is the input passed to an Analyzer.
@@ -120,9 +121,8 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 
 	byLang := make(map[string][]TargetFile)
 	for _, f := range files {
-		byLang[f.Language] = append(byLang[f.Language], f)
-		for _, sec := range f.Secondary {
-			byLang[sec] = append(byLang[sec], f)
+		for _, key := range targetLanguageKeys(f) {
+			byLang[key] = append(byLang[key], f)
 		}
 	}
 	fwRoots := make(map[string][]string, len(frameworks))
@@ -213,15 +213,21 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 	seen := make(map[string]bool)
 	var out []TargetFile
 	for _, lang := range meta.Languages {
-		for _, f := range byLang[lang] {
-			if seen[f.Path] {
-				continue
+		keys := language.ExpandLanguage(lang)
+		if len(keys) == 0 {
+			keys = []string{lang}
+		}
+		for _, key := range keys {
+			for _, f := range byLang[key] {
+				if seen[f.Path] {
+					continue
+				}
+				if len(roots) > 0 && !matchesAnyRoot(f.Path, roots) {
+					continue
+				}
+				seen[f.Path] = true
+				out = append(out, f)
 			}
-			if len(roots) > 0 && !matchesAnyRoot(f.Path, roots) {
-				continue
-			}
-			seen[f.Path] = true
-			out = append(out, f)
 		}
 	}
 	if meta.ID == "fw-android" {
@@ -237,6 +243,28 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 		}
 	}
 	return out
+}
+
+// targetLanguageKeys returns every key a file should be indexed under: its
+// display name and its canonical ID, for the primary and secondary languages.
+// Analyzer metadata may declare either form (or an alias/family).
+func targetLanguageKeys(f TargetFile) []string {
+	var keys []string
+	add := func(v string) {
+		if v == "" {
+			return
+		}
+		keys = append(keys, v)
+		if id, ok := language.CanonicalID(v); ok && id != v {
+			keys = append(keys, id)
+		}
+	}
+	add(f.LanguageID)
+	add(f.Language)
+	for _, sec := range f.Secondary {
+		add(sec)
+	}
+	return keys
 }
 
 func matchesAnyRoot(filePath string, roots []string) bool {
