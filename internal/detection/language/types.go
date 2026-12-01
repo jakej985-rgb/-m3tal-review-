@@ -32,6 +32,18 @@ type FileDetection struct {
 	AmbiguousFamily string `json:"ambiguous_family,omitempty"`
 }
 
+// IsRoutableStatus reports whether execution may hand a file with this status
+// to an analyzer. Excluded and binary files are inventory-only evidence; they
+// are never routed, and planning must use the same predicate.
+func IsRoutableStatus(status DetectionStatus) bool {
+	return status != Excluded && status != Binary
+}
+
+// IsRoutableFile reports whether detection marked a file eligible for routing.
+func IsRoutableFile(file FileDetection) bool {
+	return IsRoutableStatus(file.Status)
+}
+
 // EmbeddedRegion describes a contiguous region of a host file whose content is
 // written in another language. StartByte and EndByte are byte offsets into the
 // host file; EndByte is exclusive. StartLine/StartColumn and EndLine/EndColumn

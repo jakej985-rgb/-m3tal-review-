@@ -81,9 +81,37 @@ non-overlapping, and in source order; invalid ranges are rejected. Repository su
 keep standalone `languages` counts separate from `embedded_languages` host-file and
 region counts, so embedded content never inflates source totals. The planner can select
 an analyzer for embedded-only content only when its metadata declares the `embedded`
-scope; routing projects just the region to the analyzer, line-aligned to the host file,
-and host/embedded findings are deduplicated by file, line, and rule. `detect` reports
-primary and embedded coverage separately.
+scope; an analyzer that declares only `embedded` receives no whole host files, while
+one that declares both `file` and `embedded` receives both. Routing projects just the
+region to the analyzer, line-aligned to the host file, and host/embedded findings are
+deduplicated by file, line, and rule. `detect` reports primary and embedded coverage
+separately.
+
+### Analyzer planning and language-filter contract
+
+Analyzer metadata declares canonical language IDs or complete family IDs,
+framework requirements, file scopes (`file`, `embedded`, `repository`),
+repository-relative file patterns, provided capabilities, and separately the
+required execution capabilities. The registry validates raw metadata before
+normalizing it at its boundary; plan output uses canonical IDs, not display
+names. One shared built-in table drives both planning and the registered
+analyzers. Exact-language declarations match one language, while a family
+declaration such as `c-family` matches every family member and a partial C-only
+or C++-only claim never does.
+
+`--language` filters analyzers that declare languages. Framework analyzers with
+declared source languages follow the same filter; repository-wide analyzers and
+analyzers with no language declaration remain eligible by profile/framework
+context. The filter changes planning, not detection. Framework detection selects
+framework/infrastructure analyzers independently and never creates a
+source-language match. Execution routes only the files declared by the
+analyzer's languages, patterns, framework roots, or repository scope. A scoped
+cross-language analyzer is eligible only when at least one detected file matches
+its patterns. Patterns are repository-relative and support `**`; absolute paths,
+drive letters, and parent traversal are invalid. Required capabilities are
+checked against the build's available set; unknown or unavailable requirements
+produce an explicit skipped reason, while provided-only capabilities do not
+block execution. Selected/skipped output is sorted for deterministic plans.
 
 ---
 

@@ -17,12 +17,7 @@ import (
 type SecurityAnalyzer struct{}
 
 func (SecurityAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID: "cross-security", Name: "Cross-language security", Kind: planning.KindCrossLanguage,
-		Profiles:     []string{"fast", "security", "full"},
-		Capabilities: []string{"secrets", "injection"},
-		Description:  "Secrets, credentials, and cross-language security patterns",
-	}
+	return planning.MustDefaultAnalyzer("cross-security")
 }
 
 func (SecurityAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
@@ -45,12 +40,7 @@ func (SecurityAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analy
 type DepsAnalyzer struct{}
 
 func (DepsAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID: "cross-deps", Name: "Dependency analysis", Kind: planning.KindCrossLanguage,
-		Profiles:     []string{"full", "security"},
-		Capabilities: []string{"dependencies"},
-		Description:  "Manifest pinning, licenses, and vulnerability checks",
-	}
+	return planning.MustDefaultAnalyzer("cross-deps")
 }
 
 func (DepsAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
@@ -68,13 +58,7 @@ func (DepsAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers
 type SemanticGoAnalyzer struct{}
 
 func (SemanticGoAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID: "semantic-go", Name: "Go semantic analysis", Kind: planning.KindSemantic,
-		Languages:    []string{"Go"},
-		Profiles:     []string{"full", "security"},
-		Capabilities: []string{"flow", "concurrency", "typestate"},
-		Description:  "Whole-program Go SSA flow, concurrency, and typestate engines",
-	}
+	return planning.MustDefaultAnalyzer("semantic-go")
 }
 
 func (SemanticGoAnalyzer) Analyze(ctx context.Context, req analyzers.Request) (analyzers.Result, error) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -49,6 +48,11 @@ type TargetFile struct {
 	Path       string
 	Language   string
 	LanguageID string
+	// IsManifest marks detector-declared manifests such as go.mod or
+	// pubspec.yaml. Language analyzers do not receive them through language
+	// routing; an analyzer that needs a manifest must declare a FilePattern or
+	// repository scope.
+	IsManifest bool
 	Embedded   []language.EmbeddedRegion
 	Region     *language.EmbeddedRegion
 	Content    string
@@ -96,11 +100,27 @@ func NewRegistry() *Registry {
 	}
 }
 
-// Register adds an analyzer to the registry.
+// Register adds an analyzer to the registry. Raw metadata is validated before
+// normalization so unsafe file patterns cannot be cleaned into an acceptable
+// form; invalid registration panics because Register has no error return.
 func (r *Registry) Register(a Analyzer) {
+	meta := planning.NormalizeAnalyzerMetadata(a.Metadata())
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.analyzers[a.Metadata().ID] = a
+	previous, existed := r.analyzers[meta.ID]
+	r.analyzers[meta.ID] = a
+	catalog := make([]planning.AnalyzerMetadata, 0, len(r.analyzers))
+	for _, registered := range r.analyzers {
+		catalog = append(catalog, registered.Metadata())
+	}
+	if err := planning.ValidateAnalyzerMetadata(catalog); err != nil {
+		if existed {
+			r.analyzers[meta.ID] = previous
+		} else {
+			delete(r.analyzers, meta.ID)
+		}
+		panic("analyzers: invalid analyzer registration: " + err.Error())
+	}
 }
 
 // Lookup returns an analyzer by ID.
@@ -111,7 +131,9 @@ func (r *Registry) Lookup(id string) (Analyzer, bool) {
 	return a, ok
 }
 
-// Catalog returns metadata for all registered analyzers sorted by ID.
+// Catalog returns canonical metadata for all registered analyzers sorted by ID.
+// Normalization happens here so every planner/CLI boundary sees the same IDs,
+// scopes, and file patterns regardless of how an analyzer literal was written.
 func (r *Registry) Catalog() []planning.AnalyzerMetadata {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -119,10 +141,7 @@ func (r *Registry) Catalog() []planning.AnalyzerMetadata {
 	for _, a := range r.analyzers {
 		out = append(out, a.Metadata())
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].ID < out[j].ID
-	})
-	return out
+	return planning.NormalizeAnalyzerCatalog(out)
 }
 
 // RunPlan executes all selected analyzers in parallel and returns an ExecutionReport
@@ -166,11 +185,13 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 			mu.Unlock()
 			continue
 		}
-		targetFiles := selectFilesForAnalyzer(planned.Analyzer, files, byLang, embeddedByLang, fwRoots, plan.AllowsAmbiguousFamily())
+		// Route from the registered implementation, not the plan's copy. A
+		// stale or forged plan must not broaden execution scope.
+		registeredMeta := planning.NormalizeAnalyzerMetadata(a.Metadata())
+		targetFiles := selectFilesForAnalyzer(registeredMeta, files, byLang, embeddedByLang, fwRoots, plan.AllowsAmbiguousFamily())
 		wg.Add(1)
-		go func(an Analyzer, tf []TargetFile) {
+		go func(an Analyzer, id string, tf []TargetFile) {
 			defer wg.Done()
-			id := an.Metadata().ID
 			useCache := cache != nil && id != "semantic-go" && id != "cross-deps"
 			if useCache {
 				if cached, hit := cache.Get(id, configKey, tf); hit {
@@ -207,7 +228,7 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 				rep.Statuses = append(rep.Statuses, AnalyzerStatus{ID: id, State: StateCompleted})
 			}
 			mu.Unlock()
-		}(a, targetFiles)
+		}(a, registeredMeta.ID, targetFiles)
 	}
 	wg.Wait()
 
@@ -220,14 +241,11 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 }
 
 func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, byLang, embeddedByLang map[string][]TargetFile, fwRoots map[string][]string, allowAmbiguousFamily bool) []TargetFile {
-	if len(meta.Languages) == 0 {
-		if meta.Kind == planning.KindInfrastructure {
-			return filterInfraFiles(meta.ID, all)
-		}
-		return all
-	}
+	// meta is normalized by RunPlan; routing uses the registered implementation.
+	// Framework roots constrain normal selection, but repository scope is an
+	// explicit request for the whole inventory and must not be narrowed.
 	var roots []string
-	if meta.Kind == planning.KindFramework {
+	if !meta.IsRepositoryWide() && meta.Kind == planning.KindFramework {
 		for _, fw := range meta.Frameworks {
 			roots = append(roots, fwRoots[strings.ToLower(fw)]...)
 		}
@@ -236,6 +254,9 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 	seen := make(map[string]bool)
 	var out []TargetFile
 	add := func(f TargetFile) {
+		if !language.IsRoutableStatus(f.Status) {
+			return
+		}
 		key := targetIdentity(f)
 		if seen[key] {
 			return
@@ -246,31 +267,69 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 		seen[key] = true
 		out = append(out, f)
 	}
-	for _, lang := range meta.Languages {
-		keys := language.ExpandLanguage(lang)
-		if len(keys) == 0 {
-			keys = []string{lang}
-		}
-		for _, key := range keys {
-			for _, f := range byLang[key] {
-				add(f)
+	addEmbedded := func() {
+		for _, f := range all {
+			for _, region := range f.Embedded {
+				if projected, ok := projectEmbeddedTarget(f, region); ok {
+					add(projected)
+				}
 			}
 		}
 	}
-	if meta.SupportsEmbedded() {
+
+	// A repository-wide analyzer declares that it needs the whole inventory.
+	if meta.IsRepositoryWide() {
+		for _, f := range all {
+			add(f)
+		}
+		if meta.SupportsEmbedded() {
+			addEmbedded()
+		}
+		return out
+	}
+
+	// Empty selectors preserve the historical repository-wide fallback for
+	// file-scoped analyzers. Declared embedded-only analyzers still receive
+	// only projected regions, never whole host files.
+	if len(meta.Languages) == 0 && len(meta.FilePatterns) == 0 {
+		if meta.HasFileScope() {
+			for _, f := range all {
+				add(f)
+			}
+		}
+		if meta.SupportsEmbedded() {
+			addEmbedded()
+		}
+		return out
+	}
+
+	if meta.HasFileScope() {
 		for _, lang := range meta.Languages {
 			keys := language.ExpandLanguage(lang)
 			if len(keys) == 0 {
 				keys = []string{lang}
 			}
 			for _, key := range keys {
-				for _, f := range embeddedByLang[key] {
+				for _, f := range byLang[key] {
+					if f.IsManifest {
+						continue
+					}
+					add(f)
+				}
+			}
+		}
+		if len(meta.FilePatterns) > 0 {
+			for _, f := range all {
+				if planning.MatchAnyFilePattern(meta.FilePatterns, f.Path) {
 					add(f)
 				}
 			}
 		}
 	}
-	if allowAmbiguousFamily && len(meta.Languages) > 0 {
+	if meta.SupportsEmbedded() {
+		addEmbedded()
+	}
+	if allowAmbiguousFamily && meta.HasFileScope() && len(meta.Languages) > 0 {
 		for _, f := range all {
 			if f.Status != language.Ambiguous || f.AmbiguousFamily == "" {
 				continue
@@ -278,18 +337,6 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 			if language.DeclaresFamily(meta.Languages, f.AmbiguousFamily) {
 				add(f)
 			}
-		}
-	}
-	if meta.ID == "fw-android" {
-		for _, f := range all {
-			if seen[f.Path] || !strings.EqualFold(filepath.Base(f.Path), "androidmanifest.xml") {
-				continue
-			}
-			if len(roots) > 0 && !matchesAnyRoot(f.Path, roots) {
-				continue
-			}
-			seen[f.Path] = true
-			out = append(out, f)
 		}
 	}
 	return out
@@ -345,8 +392,8 @@ func projectEmbeddedTarget(f TargetFile, region language.EmbeddedRegion) (Target
 	return out, true
 }
 
-// dedupeFindings removes host/embedded duplicates using the contract key:
-// host file + range (line is the available range coordinate) + rule identity.
+// dedupeFindings removes host/embedded duplicates using the current line-level
+// key: host file + line + rule identity. Range-level identity remains a follow-up.
 func dedupeFindings(findings []review.Finding) []review.Finding {
 	if len(findings) < 2 {
 		return findings
@@ -388,31 +435,4 @@ func matchesAnyRoot(filePath string, roots []string) bool {
 		}
 	}
 	return false
-}
-
-func filterInfraFiles(id string, all []TargetFile) []TargetFile {
-	var out []TargetFile
-	for _, f := range all {
-		lower := strings.ToLower(filepath.ToSlash(f.Path))
-		base := filepath.Base(lower)
-		switch id {
-		case "infra-docker":
-			if base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") ||
-				base == ".dockerignore" ||
-				strings.Contains(base, "compose") && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")) {
-				out = append(out, f)
-			}
-		case "infra-gha":
-			if strings.HasPrefix(lower, ".github/workflows/") && (strings.HasSuffix(lower, ".yml") || strings.HasSuffix(lower, ".yaml")) {
-				out = append(out, f)
-			}
-		case "infra-terraform":
-			if strings.HasSuffix(lower, ".tf") || strings.HasSuffix(lower, ".tfvars") {
-				out = append(out, f)
-			}
-		default:
-			out = append(out, f)
-		}
-	}
-	return out
 }

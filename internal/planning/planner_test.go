@@ -48,11 +48,11 @@ func TestBuildPlanMixedLanguageRepository(t *testing.T) {
 			t.Errorf("did not expect %s to be selected", unwant)
 		}
 	}
-	if plan.SemanticSupport["Go"] != "supported" {
-		t.Errorf("expected Go semantic support = supported, got %q", plan.SemanticSupport["Go"])
+	if plan.SemanticSupport["go"] != "supported" {
+		t.Errorf("expected go semantic support = supported, got %q", plan.SemanticSupport["go"])
 	}
-	if plan.SemanticSupport["Dart"] != "pending" {
-		t.Errorf("expected Dart semantic support = pending, got %q", plan.SemanticSupport["Dart"])
+	if plan.SemanticSupport["dart"] != "pending" {
+		t.Errorf("expected dart semantic support = pending, got %q", plan.SemanticSupport["dart"])
 	}
 
 	// Verify --language filter limits selection without altering detection.

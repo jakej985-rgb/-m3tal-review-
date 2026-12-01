@@ -159,6 +159,51 @@ review and slop routers; it contains no language-detection extension table of
 its own (`IsLikelySourceFile` is coverage policy only). Common extensions
 without an analyzer are reported as unanalyzed, which marks the run incomplete.
 
+## Analyzer planning and routing
+
+`internal/planning.AnalyzerMetadata` is the routing contract. Metadata declares
+canonical language IDs (or a family only when the analyzer covers every member),
+framework requirements, file scopes (`file`, `embedded`, or `repository`),
+repository-relative `file_patterns`, the capabilities it provides, and the
+execution capabilities it requires (`requires`). `file` scope permits whole
+host files and `embedded` permits projected regions; declaring only `embedded`
+excludes whole host files, while declaring both routes both. `repository` scope
+receives the inventory. Display names are
+presentation-only: the registry validates raw metadata on registration,
+normalizes every catalog entry before the planner sees it, and plan output
+carries the canonical IDs. The planner and the registered implementations share
+one built-in metadata table, so their names and selectors cannot drift.
+
+Exact-language and family matching are deliberately different. A declaration of
+`go` applies only to Go; a declaration of `c-family` applies to both C and C++;
+a C-only declaration never applies to C++. `--language` filters analyzers that
+declare languages, including framework analyzers that declare their source
+languages. Repository-wide analyzers and analyzers with no language declaration
+are not removed by `--language`; their framework/profile requirements still
+apply. Detection itself is never narrowed by `--language`.
+
+Framework and infrastructure selection uses framework evidence only; detecting
+React or Docker never manufactures a source-language match. Execution then
+routes files by the analyzer's declared language IDs, `file_patterns`, framework
+roots, and repository scope. Patterns support `**` for zero or more path
+segments and must be repository-relative; absolute paths, drive letters, and
+`..` segments are rejected. File patterns require file scope, so an embedded-only
+analyzer cannot declare them. Analyzer-ID special cases are not part of routing.
+
+Required capabilities are checked before a plan selects an analyzer, using the
+build's `PlanConfig.AvailableCapabilities` set (all
+`KnownRequiredCapabilities()` in the CLI) minus any `UnavailableCapabilities`.
+Provided capabilities are
+informational: a language analyzer that provides optional semantic or repair
+support still runs when those optional capabilities are unavailable. An unknown
+required capability or an unavailable one produces an explicit `skipped` reason
+instead of silently running. Scoped cross-language analyzers are selected only
+when at least one detected file matches their declared patterns. Selected and
+skipped entries are sorted by analyzer ID, and the catalog is normalized in
+sorted order, so plan output is deterministic. `detect --format json` includes
+the same plan produced by `plan`; `detect`, `plan`, and `check` share one
+detection snapshot rather than reimplementing classification or planning.
+
 ## Storage layout (`.m3tal-review/`)
 
 Per repository root (gitignored in this repo; consumers should gitignore it):

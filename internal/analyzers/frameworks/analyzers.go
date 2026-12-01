@@ -20,12 +20,7 @@ var (
 type FlutterAnalyzer struct{}
 
 func (FlutterAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID: "fw-flutter", Name: "Flutter analysis", Kind: planning.KindFramework,
-		Frameworks: []string{"Flutter"}, Languages: []string{"Dart"},
-		Capabilities: []string{"framework"},
-		Description:  "Flutter widget, accessibility, and lifecycle rules",
-	}
+	return planning.MustDefaultAnalyzer("fw-flutter")
 }
 
 func (FlutterAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
@@ -55,12 +50,7 @@ func (FlutterAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyz
 type ReactAnalyzer struct{}
 
 func (ReactAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID: "fw-react", Name: "React analysis", Kind: planning.KindFramework,
-		Frameworks: []string{"React"}, Languages: []string{"JavaScript", "TypeScript"},
-		Capabilities: []string{"framework"},
-		Description:  "React hook and XSS sink rules",
-	}
+	return planning.MustDefaultAnalyzer("fw-react")
 }
 
 func (ReactAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
@@ -94,12 +84,7 @@ func (ReactAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzer
 type AndroidAnalyzer struct{}
 
 func (AndroidAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID: "fw-android", Name: "Android analysis", Kind: planning.KindFramework,
-		Frameworks: []string{"Android"}, Languages: []string{"Java", "Kotlin"},
-		Capabilities: []string{"framework"},
-		Description:  "Android manifest and signing rules",
-	}
+	return planning.MustDefaultAnalyzer("fw-android")
 }
 
 func (AndroidAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
