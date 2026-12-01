@@ -104,12 +104,13 @@ func runScanCommand(args []string) error {
 // three command surfaces from drifting into different detection or planner
 // results.
 type repositoryAnalysis struct {
-	Inventory    scanner.RepositoryInventory
-	Detection    language.RepositoryDetection
-	Frameworks   []framework.FrameworkInfo
-	BuildSystems []buildsystem.BuildSystemInfo
-	Registry     *analyzers.Registry
-	Plan         planning.ExecutionPlan
+	Inventory            scanner.RepositoryInventory
+	Detection            language.RepositoryDetection
+	Frameworks           []framework.FrameworkInfo
+	FrameworkDiagnostics []string
+	BuildSystems         []buildsystem.BuildSystemInfo
+	Registry             *analyzers.Registry
+	Plan                 planning.ExecutionPlan
 }
 
 func loadRepositoryAnalysis(opts detectCLIOptions) (repositoryAnalysis, error) {
@@ -118,7 +119,8 @@ func loadRepositoryAnalysis(opts detectCLIOptions) (repositoryAnalysis, error) {
 		return repositoryAnalysis{}, err
 	}
 	det := language.Detect(inv, language.DetectConfig{Overrides: loadLanguageOverrides(inv.Root)})
-	fws := framework.Detect(inv)
+	frameworkDetection := framework.DetectAll(inv)
+	fws := frameworkDetection.Frameworks
 	builds := buildsystem.Detect(inv)
 	reg := registry.New()
 	plan := planning.BuildPlan(det, fws, builds, planning.PlanConfig{
@@ -128,12 +130,13 @@ func loadRepositoryAnalysis(opts detectCLIOptions) (repositoryAnalysis, error) {
 		AvailableCapabilities: planning.KnownRequiredCapabilities(),
 	}, reg.Catalog())
 	return repositoryAnalysis{
-		Inventory:    inv,
-		Detection:    det,
-		Frameworks:   fws,
-		BuildSystems: builds,
-		Registry:     reg,
-		Plan:         plan,
+		Inventory:            inv,
+		Detection:            det,
+		Frameworks:           fws,
+		FrameworkDiagnostics: frameworkDetection.Diagnostics,
+		BuildSystems:         builds,
+		Registry:             reg,
+		Plan:                 plan,
 	}, nil
 }
 
@@ -152,13 +155,20 @@ func runDetectCommand(args []string) error {
 
 	if opts.Format == "json" {
 		return printJSON(struct {
-			Languages    language.RepositoryDetection  `json:"languages"`
-			Frameworks   []framework.FrameworkInfo     `json:"frameworks"`
-			BuildSystems []buildsystem.BuildSystemInfo `json:"build_systems"`
-			Plan         planning.ExecutionPlan        `json:"plan"`
-		}{Languages: det, Frameworks: fws, BuildSystems: builds, Plan: analysis.Plan})
+			Languages            language.RepositoryDetection  `json:"languages"`
+			Frameworks           []framework.FrameworkInfo     `json:"frameworks"`
+			FrameworkDiagnostics []string                      `json:"framework_diagnostics,omitempty"`
+			BuildSystems         []buildsystem.BuildSystemInfo `json:"build_systems"`
+			Plan                 planning.ExecutionPlan        `json:"plan"`
+		}{Languages: det, Frameworks: fws, FrameworkDiagnostics: analysis.FrameworkDiagnostics, BuildSystems: builds, Plan: analysis.Plan})
 	}
 
+	if len(analysis.FrameworkDiagnostics) > 0 {
+		fmt.Println("Framework diagnostics:")
+		for _, diagnostic := range analysis.FrameworkDiagnostics {
+			fmt.Println("  " + diagnostic)
+		}
+	}
 	fmt.Println("Detected languages:")
 	for _, l := range det.Languages {
 		fmt.Printf("  %-14s %4d file(s)  confidence=%.2f\n", l.Name, l.FileCount, l.Confidence)
