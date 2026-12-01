@@ -133,14 +133,14 @@ func DefaultCatalog() []Definition {
 		{
 			ID: "cpp", DisplayName: "C++", Tier: 1,
 			Aliases:      []string{"c++", "cxx", "cplusplus"},
-			Extensions:   []string{".cpp", ".cc", ".cxx", ".hpp", ".hxx"},
+			Extensions:   []string{".cpp", ".cc", ".cxx", ".hpp", ".hxx", ".hh", ".c++", ".h++"},
 			Family:       FamilyC,
 			Capabilities: capsStatic(),
 		},
 		{
 			ID: "csharp", DisplayName: "C#", Tier: 2,
 			Aliases:      []string{"c#", "cs", "c-sharp"},
-			Extensions:   []string{".cs"},
+			Extensions:   []string{".cs", ".csx"},
 			Capabilities: capsStatic(),
 		},
 		{
@@ -156,7 +156,7 @@ func DefaultCatalog() []Definition {
 		},
 		{
 			ID: "php", DisplayName: "PHP", Tier: 2,
-			Extensions:   []string{".php"},
+			Extensions:   []string{".php", ".phtml"},
 			Capabilities: capsStatic(),
 		},
 		{

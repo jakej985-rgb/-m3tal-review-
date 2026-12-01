@@ -268,7 +268,7 @@ func TestSupportedLanguagesStaysCompatible(t *testing.T) {
 			merged = c
 		}
 	}
-	wantExts := []string{".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hxx"}
+	wantExts := []string{".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hxx", ".hh", ".c++", ".h++"}
 	if strings.Join(merged.Extensions, ",") != strings.Join(wantExts, ",") {
 		t.Fatalf("merged C/C++ extensions = %v, want %v", merged.Extensions, wantExts)
 	}

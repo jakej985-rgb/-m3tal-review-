@@ -30,7 +30,8 @@ This enables developers and AI assistants to delegate specific tasks to targeted
 ### 1. `langmaster` (Language Orchestrator)
 - **Role**: Coordinates polyglot language analysis, diff taxonomy classification, and routes tasks to language specialists.
 - **Key Files**:
-  - `internal/review/language/` (`lang_checker.go`)
+  - `internal/detection/language/` (canonical catalog and detector)
+  - `internal/review/language/` (`lang_checker.go` compatibility adapter)
   - `internal/prreview/ast_synthesizer.go`
   - `internal/review/slop/` (`brace_language_slop.go`, `line_slop.go`)
   - `internal/review/polyglot_taint.go`

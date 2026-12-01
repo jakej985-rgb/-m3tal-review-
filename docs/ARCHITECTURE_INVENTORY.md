@@ -12,7 +12,7 @@ Generated from the current repository (78 Go packages across `cmd/`, `internal/`
 | `cmd/m3tal-review-{go,ts,python,shell,repo,rust,cpp,jvm}` | Standalone `review-app/1` binaries | `internal/analyzers/languages/*` + optional standalone wrappers |
 | `internal/cli` | Flag parsing, `review`/`audit`/`apps`/`pr-review` runners, output formatting, config, audit cache | `internal/cli/{commands,output,configuration,integrations}` + `internal/application/` |
 | `internal/git` | Git diff, staged content, working-tree file listing, branch/SHA helpers | `internal/git` + `internal/repository/scanner` |
-| `internal/review/language` | `lang_checker.go` extension-to-language mapping & overrides | `internal/detection/language/` (replace extension-only logic with multi-evidence detection) |
+| `internal/review/language` | Thin compatibility facade over `internal/detection/language` for review-rule language targeting | Retained as an adapter; canonical detection lives in `internal/detection/language/` |
 | `internal/review` | Legacy rule registry (`DefaultRules`), `categoryForRule`, pattern/AST/taint rules, `Report`, `Finding`, `Baseline`, `Policy` | Split: engine/findings/reports/baseline/policy → `internal/review/*`; rules → `internal/analyzers/*` |
 | `internal/review/slop` | Polyglot slop heuristics (`go_correctness.go`, `python_slop.go`, `javascript_slop.go`, `brace_languages.go`) | `internal/analyzers/quality/` + `internal/analyzers/languages/*` |
 | `internal/apps/*` | `review-app/1` process orchestrator + 8 language apps (`bug/`, `security/`, `slop/`) | `internal/analyzers/languages/*` & `internal/planning/` |
@@ -28,7 +28,7 @@ Generated from the current repository (78 Go packages across `cmd/`, `internal/`
 
 ## 2. Language Detection & Rule Inventory
 
-- **Current Language Detection**: Concentrated in [`internal/review/language/lang_checker.go`](file:///home/m3tal/apps/m3tal-review/internal/review/language/lang_checker.go) (extension-based + `.m3tal-review` override config) and [`internal/apps/router.go`](file:///home/m3tal/apps/m3tal-review/internal/apps/router.go) (extension + `file_patterns` claims). **Gap**: no manifest, shebang, content inspection, confidence score, or `Ambiguous`/`Unknown` classification yet.
+- **Current Language Detection**: Canonical multi-evidence detection lives in `internal/detection/language` (catalog, manifest/extension/shebang/content evidence, confidence, and explicit `Ambiguous`/`Unknown`/`Binary` status). [`internal/review/language/lang_checker.go`](file:///home/m3tal/apps/m3tal-review/internal/review/language/lang_checker.go) is now a compatibility adapter that converts canonical IDs into the review rules' `CodeLanguage` shape, and [`internal/apps/router.go`](file:///home/m3tal/apps/m3tal-review/internal/apps/router.go) retains app-level `file_patterns` claims.
 - **Language-Specific Frontends & Rules in `internal/review/rules/`**:
   - **Go**: `slop/go_correctness.go` (18 AST checks), `framework_packs.go` (Gin/Echo/Chi/Fiber/net/http), `rules/security/` (`tls_rule.go`, `taint_rule.go`, `dns_ssrf_rule.go`, `client_timeout_rule.go`, `transport_rule.go`, `credential_file_perm_rule.go`), `internal/semantic/golang/`.
   - **JS/TS**: `rules/security/` (`js_taint_rule.go`, `xss_rule.go`, `eval_rule.go`), `slop/javascript_slop.go`, `internal/apps/ts/`.
@@ -37,6 +37,22 @@ Generated from the current repository (78 Go packages across `cmd/`, `internal/`
   - **C/C++**: `rules/languages/` (`cpp_frontend.go`, `patterns.go`), `rules/security/shell_rule.go`, `internal/apps/cpp/`.
   - **Java/Kotlin**: `rules/languages/jvm_frontend.go`, `rules/flutter/android_signing_rule.go`, `rules/security/` (`deserialization_rule.go`, `sqli_rule.go`), `internal/apps/jvm/`.
   - **Shell/CI**: `rules/ci/` (`actions_injection_rule.go`, `gh_cli_asset.go`, `orphaned_tests.go`, `patterns.go`), `internal/apps/shell/`.
+
+### Legacy language-checker consumers (#207)
+
+All production consumers reach detection through the canonical detector, either directly or through the compatibility adapter:
+
+| Consumer | Role |
+|---|---|
+| `internal/cli/cmd_review.go`, `internal/cli/cmd_audit.go` | Unanalyzed-source coverage for unknown-language files |
+| `internal/review/rulekit/pattern.go` | Language-gated pattern rules |
+| `internal/review/rules/security/*` | Language-gated security rules |
+| `internal/review/rules/ci/*`, `rules/hardware/*`, `rules/languages/*` | Language-gated CI/domain rules |
+| `internal/review/slop/slop_rule.go` | Slop analyzer routing |
+| `internal/review/custom_rules.go` | Custom-rule language validation and targeting |
+| `internal/review/snippet.go` | Snippet display labels from the canonical catalog |
+| `internal/cli/config.go` | Global override registration for review detection |
+| `internal/review/framework_packs.go`, `internal/review/rules/*/patterns.go`, `internal/review/slop/brace_languages.go` | Language constants and per-language analyzer configs only (no detection calls) |
 
 ---
 
