@@ -181,13 +181,15 @@ func DetectWithOverrides(file string, content []byte, overrides map[string]strin
 	return (CodeChecker{Overrides: overrides}).Detect(file, content)
 }
 
-// IsLikelySourceFile reports common source-code extensions that do not yet
-// have a dedicated analyzer. Audits use this to avoid reporting a complete
-// pass when a source file was skipped by every language-aware rule.
+// IsLikelySourceFile reports common source-code extensions that may not have
+// a dedicated analyzer. Audits use this to avoid reporting a complete pass
+// when a source file was skipped by every language-aware rule. Ambiguous .h
+// headers are included because they are not assigned a language without an
+// explicit policy.
 func IsLikelySourceFile(file string) bool {
 	ext := strings.ToLower(path.Ext(file))
 	switch ext {
-	case ".rb", ".rake", ".scala", ".sc", ".dart", ".vue", ".svelte",
+	case ".h", ".rb", ".rake", ".scala", ".sc", ".dart", ".vue", ".svelte",
 		".sql", ".lua", ".r", ".m", ".mm", ".pl", ".pm", ".ex", ".exs",
 		".erl", ".hrl", ".clj", ".cljs", ".cljc", ".groovy", ".gradle",
 		".fish", ".elm", ".hs", ".lhs",

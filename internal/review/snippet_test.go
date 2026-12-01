@@ -3,6 +3,8 @@ package review
 import (
 	"strings"
 	"testing"
+
+	reviewlanguage "github.com/jakej985-rgb/m3tal-review/internal/review/language"
 )
 
 func TestSnippetGeneratorFromDiffAddedLine(t *testing.T) {
@@ -216,6 +218,15 @@ func TestSnippetGeneratorLanguageDetection(t *testing.T) {
 		if got != c.expected {
 			t.Errorf("DetectLanguage(%q) = %q, want %q", c.file, got, c.expected)
 		}
+	}
+}
+
+func TestDetectLanguageHonorsGlobalOverrides(t *testing.T) {
+	defer reviewlanguage.SetDefaultOverrides(nil)
+	reviewlanguage.SetDefaultOverrides(map[string]string{"*.foo": "python"})
+
+	if got := DetectLanguage("scripts/task.foo"); got != "python" {
+		t.Fatalf("snippet label should honor global overrides, got %q", got)
 	}
 }
 

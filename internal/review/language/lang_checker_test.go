@@ -94,6 +94,11 @@ func TestLegacyCheckerContainsNoSecondDetector(t *testing.T) {
 		`case ".go":`,
 		`case ".py":`,
 		`case ".cpp":`,
+		`case ".hh":`,
+		`case ".c++":`,
+		`case ".csx":`,
+		`case ".phtml":`,
+		"map[string]CodeLanguage",
 	}
 	for _, token := range banned {
 		if strings.Contains(text, token) {
@@ -105,6 +110,27 @@ func TestLegacyCheckerContainsNoSecondDetector(t *testing.T) {
 	for _, token := range []string{"detectionlanguage.DetectFile", "func reviewLanguage"} {
 		if !strings.Contains(text, token) {
 			t.Errorf("legacy adapter must delegate through %q", token)
+		}
+	}
+}
+
+func TestLegacyExtensionAliasesFollowCanonicalPolicy(t *testing.T) {
+	// These aliases were supported by the old checker. .hh/.c++/.h++ are C++,
+	// .csx is C#, and .phtml is PHP. Uppercase .C/.H are not separate aliases
+	// under the canonical case-insensitive extension policy (#204): .C is C,
+	// while .H is the ambiguous .h header and stays unknown (#206).
+	cases := map[string]CodeLanguage{
+		"main.hh":    LanguageCpp,
+		"main.c++":   LanguageCpp,
+		"main.h++":   LanguageCpp,
+		"main.csx":   LanguageCSharp,
+		"main.phtml": LanguagePHP,
+		"main.C":     LanguageC,
+		"main.H":     LanguageUnknown,
+	}
+	for file, want := range cases {
+		if got := (CodeChecker{}).Language(file); got != want {
+			t.Errorf("Language(%q) = %q, want %q", file, got, want)
 		}
 	}
 }
@@ -273,6 +299,12 @@ func TestGlobalDefaultOverrides(t *testing.T) {
 	res = NewChecker(map[string]string{"rules/main.rule": "go"}).Detect("rules/main.rule", nil)
 	if res.Language != LanguageGo {
 		t.Fatalf("instance override should win over global, got %+v", res)
+	}
+}
+
+func TestIsLikelySourceFileIncludesAmbiguousHeaders(t *testing.T) {
+	if !IsLikelySourceFile("include/types.h") {
+		t.Fatal("ambiguous .h headers must surface as a possible unanalyzed source file")
 	}
 }
 

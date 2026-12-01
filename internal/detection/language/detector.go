@@ -153,8 +153,8 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 
 // DetectFile classifies one file path and its content with the same rules as
 // repository detection, including the same bounded content header. It is the
-// supported entry point for per-file consumers (diff rules, audits, snippets)
-// that do not have a repository inventory.
+// supported entry point for per-file consumers that do not have a repository
+// inventory.
 //
 // Repository-only context such as sibling C/C++ sources is not available here,
 // so an unresolved .h header is reported as ambiguous rather than guessed from

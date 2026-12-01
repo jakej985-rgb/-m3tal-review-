@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	detectionlanguage "github.com/jakej985-rgb/m3tal-review/internal/detection/language"
+	reviewlanguage "github.com/jakej985-rgb/m3tal-review/internal/review/language"
 )
 
 // SnippetLineKind describes the diff context of a source line.
@@ -122,6 +123,8 @@ func DetectLanguage(file string) string {
 
 	ext := strings.ToLower(path.Ext(file))
 	switch ext {
+	case ".h":
+		return "c"
 	case ".json":
 		return "json"
 	case ".toml":
@@ -142,6 +145,10 @@ func DetectLanguage(file string) string {
 
 	if def, ok := detectionlanguage.DefinitionByExtension(ext); ok {
 		return def.ID
+	}
+	// Preserve the old fallback's global override behavior for presentation.
+	if lang := (reviewlanguage.CodeChecker{}).Language(file); lang != reviewlanguage.LanguageUnknown {
+		return string(lang)
 	}
 	return "text"
 }
