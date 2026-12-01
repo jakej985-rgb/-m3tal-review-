@@ -1,14 +1,17 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/apps"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/golang"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/ts"
+	"github.com/jakej985-rgb/m3tal-review/internal/planning"
 	"github.com/jakej985-rgb/m3tal-review/internal/review"
 	"github.com/jakej985-rgb/m3tal-review/protocol"
 )
@@ -45,6 +48,102 @@ func TestDetectionAndPlanningCLICommands(t *testing.T) {
 	}
 	if err := runMultiLangCheckCommand([]string{root, "--profile", "fast", "--format", "json"}); err == nil {
 		t.Fatalf("expected check to return error when findings exist")
+	}
+}
+
+func TestDetectJSONIncludesSamePlanAsPlanCommand(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/parity\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	detectOut, err := captureStdout(func() error {
+		return runDetectCommand([]string{root, "--format", "json"})
+	})
+	if err != nil {
+		t.Fatalf("detect: %v", err)
+	}
+	var detectPayload struct {
+		Plan planning.ExecutionPlan `json:"plan"`
+	}
+	if err := json.Unmarshal([]byte(detectOut), &detectPayload); err != nil {
+		t.Fatalf("decode detect JSON: %v\n%s", err, detectOut)
+	}
+
+	planOut, err := captureStdout(func() error {
+		return runExplainCommand([]string{root, "--format", "json"})
+	})
+	if err != nil {
+		t.Fatalf("plan: %v", err)
+	}
+	var planned planning.ExecutionPlan
+	if err := json.Unmarshal([]byte(planOut), &planned); err != nil {
+		t.Fatalf("decode plan JSON: %v\n%s", err, planOut)
+	}
+
+	if !reflect.DeepEqual(detectPayload.Plan, planned) {
+		t.Fatalf("detect plan and plan command disagree:\ndetect=%+v\nplan=%+v", detectPayload.Plan, planned)
+	}
+	foundGo := false
+	for _, selected := range planned.Selected {
+		if selected.Analyzer.ID == "lang-go" {
+			foundGo = true
+			if len(selected.Analyzer.Languages) != 1 || selected.Analyzer.Languages[0] != "go" {
+				t.Fatalf("plan did not expose canonical language IDs: %+v", selected.Analyzer)
+			}
+		}
+	}
+	if !foundGo {
+		t.Fatalf("plan did not select lang-go: %+v", planned.Selected)
+	}
+}
+
+func TestAnalyzersLanguageFilterKeepsRepositoryWideAnalyzers(t *testing.T) {
+	out, err := captureStdout(func() error {
+		return runAnalyzersCommand([]string{"--language", "go", "--format", "json"})
+	})
+	if err != nil {
+		t.Fatalf("analyzers: %v", err)
+	}
+	var catalog []planning.AnalyzerMetadata
+	if err := json.Unmarshal([]byte(out), &catalog); err != nil {
+		t.Fatalf("decode analyzers JSON: %v\n%s", err, out)
+	}
+	foundGo, foundRepositoryWide := false, false
+	for _, meta := range catalog {
+		switch meta.ID {
+		case "lang-go":
+			foundGo = true
+		case "cross-security":
+			if !meta.IsRepositoryWide() {
+				t.Fatalf("cross-security scope was not declared repository-wide: %+v", meta)
+			}
+			foundRepositoryWide = true
+		}
+	}
+	if !foundGo || !foundRepositoryWide {
+		t.Fatalf("analyzers --language go omitted language or repository-wide analyzer: %+v", catalog)
+	}
+}
+
+func TestUnresolvedAmbiguousFilesRespectsEmbeddedOnlyScope(t *testing.T) {
+	plan := planning.ExecutionPlan{
+		AmbiguousHeaderPolicy: planning.AmbiguousHeadersFamily,
+		AmbiguousFiles:        []planning.AmbiguousFile{{Path: "src/api.h", Family: "c-family"}},
+		Selected: []planning.PlannedAnalyzer{{
+			Analyzer: planning.AnalyzerMetadata{
+				ID:        "lang-c-embedded",
+				Kind:      planning.KindLanguage,
+				Languages: []string{"c-family"},
+				Scopes:    []string{planning.ScopeEmbedded},
+			},
+		}},
+	}
+	if got := unresolvedAmbiguousFiles(plan); len(got) != 1 || got[0] != "src/api.h" {
+		t.Fatalf("embedded-only analyzer incorrectly covered an ambiguous host file: %v", got)
 	}
 }
 

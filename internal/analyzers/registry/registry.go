@@ -17,7 +17,7 @@ func New() *analyzers.Registry {
 	frameworks.RegisterAll(reg)
 	infrastructure.RegisterAll(reg)
 	crosslanguage.RegisterAll(reg)
-	if err := planning.ValidateAnalyzerLanguages(reg.Catalog()); err != nil {
+	if err := planning.ValidateAnalyzerMetadata(reg.Catalog()); err != nil {
 		panic("analyzers: invalid built-in metadata: " + err.Error())
 	}
 	return reg

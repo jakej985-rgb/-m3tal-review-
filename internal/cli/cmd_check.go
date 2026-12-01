@@ -99,25 +99,64 @@ func runScanCommand(args []string) error {
 	return nil
 }
 
+// repositoryAnalysis is the single detection + planning snapshot shared by
+// detect, plan/explain-plan, and check. Keeping it in one place prevents the
+// three command surfaces from drifting into different detection or planner
+// results.
+type repositoryAnalysis struct {
+	Inventory    scanner.RepositoryInventory
+	Detection    language.RepositoryDetection
+	Frameworks   []framework.FrameworkInfo
+	BuildSystems []buildsystem.BuildSystemInfo
+	Registry     *analyzers.Registry
+	Plan         planning.ExecutionPlan
+}
+
+func loadRepositoryAnalysis(opts detectCLIOptions) (repositoryAnalysis, error) {
+	inv, err := scanner.Scan(opts.Target, scanner.ScanOptions{})
+	if err != nil {
+		return repositoryAnalysis{}, err
+	}
+	det := language.Detect(inv, language.DetectConfig{Overrides: loadLanguageOverrides(inv.Root)})
+	fws := framework.Detect(inv)
+	builds := buildsystem.Detect(inv)
+	reg := registry.New()
+	plan := planning.BuildPlan(det, fws, builds, planning.PlanConfig{
+		Profile:               opts.Profile,
+		LanguageFilter:        opts.Language,
+		AmbiguousHeaderPolicy: opts.AmbiguousHeaders,
+		AvailableCapabilities: planning.KnownRequiredCapabilities(),
+	}, reg.Catalog())
+	return repositoryAnalysis{
+		Inventory:    inv,
+		Detection:    det,
+		Frameworks:   fws,
+		BuildSystems: builds,
+		Registry:     reg,
+		Plan:         plan,
+	}, nil
+}
+
 func runDetectCommand(args []string) error {
 	opts, err := parseDetectCLIOptions(args)
 	if err != nil {
 		return err
 	}
-	inv, err := scanner.Scan(opts.Target, scanner.ScanOptions{})
+	analysis, err := loadRepositoryAnalysis(opts)
 	if err != nil {
 		return err
 	}
-	det := language.Detect(inv, language.DetectConfig{Overrides: loadLanguageOverrides(inv.Root)})
-	fws := framework.Detect(inv)
-	builds := buildsystem.Detect(inv)
+	det := analysis.Detection
+	fws := analysis.Frameworks
+	builds := analysis.BuildSystems
 
 	if opts.Format == "json" {
 		return printJSON(struct {
 			Languages    language.RepositoryDetection  `json:"languages"`
 			Frameworks   []framework.FrameworkInfo     `json:"frameworks"`
 			BuildSystems []buildsystem.BuildSystemInfo `json:"build_systems"`
-		}{Languages: det, Frameworks: fws, BuildSystems: builds})
+			Plan         planning.ExecutionPlan        `json:"plan"`
+		}{Languages: det, Frameworks: fws, BuildSystems: builds, Plan: analysis.Plan})
 	}
 
 	fmt.Println("Detected languages:")
@@ -143,6 +182,7 @@ func runDetectCommand(args []string) error {
 			fmt.Printf("  %-14s (%s)\n", b.Name, b.Manifest)
 		}
 	}
+	fmt.Printf("Planned analyzers: %d selected, %d skipped\n", len(analysis.Plan.Selected), len(analysis.Plan.Skipped))
 	return nil
 }
 
@@ -172,7 +212,10 @@ func runAnalyzersCommand(args []string) error {
 	var filtered []planning.AnalyzerMetadata
 	langSet := language.NormalizeFilterSet(opts.Language)
 	for _, a := range all {
-		if len(langSet) > 0 && !language.FilterMatches(a.Languages, langSet) {
+		// Match planner semantics: a language filter narrows analyzers that
+		// declare languages, but repository-wide and pattern-scoped analyzers
+		// remain visible because they are not language-specific.
+		if len(langSet) > 0 && len(a.Languages) > 0 && !language.FilterMatches(a.Languages, langSet) {
 			continue
 		}
 		filtered = append(filtered, a)
@@ -191,18 +234,11 @@ func runExplainCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	inv, err := scanner.Scan(opts.Target, scanner.ScanOptions{})
+	analysis, err := loadRepositoryAnalysis(opts)
 	if err != nil {
 		return err
 	}
-	det := language.Detect(inv, language.DetectConfig{Overrides: loadLanguageOverrides(inv.Root)})
-	fws := framework.Detect(inv)
-	builds := buildsystem.Detect(inv)
-	plan := planning.BuildPlan(det, fws, builds, planning.PlanConfig{
-		Profile:               opts.Profile,
-		LanguageFilter:        opts.Language,
-		AmbiguousHeaderPolicy: opts.AmbiguousHeaders,
-	}, registry.New().Catalog())
+	plan := analysis.Plan
 
 	if opts.Format == "json" {
 		return printJSON(plan)
@@ -229,20 +265,15 @@ func runMultiLangCheckCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	inv, err := scanner.Scan(opts.Target, scanner.ScanOptions{})
+	analysis, err := loadRepositoryAnalysis(opts)
 	if err != nil {
 		return err
 	}
-	det := language.Detect(inv, language.DetectConfig{Overrides: loadLanguageOverrides(inv.Root)})
-	fws := framework.Detect(inv)
-	builds := buildsystem.Detect(inv)
-
-	reg := registry.New()
-	plan := planning.BuildPlan(det, fws, builds, planning.PlanConfig{
-		Profile:               opts.Profile,
-		LanguageFilter:        opts.Language,
-		AmbiguousHeaderPolicy: opts.AmbiguousHeaders,
-	}, reg.Catalog())
+	inv := analysis.Inventory
+	det := analysis.Detection
+	fws := analysis.Frameworks
+	plan := analysis.Plan
+	reg := analysis.Registry
 
 	langByPath := make(map[string]language.FileDetection, len(det.Files))
 	for _, fd := range det.Files {
@@ -252,7 +283,8 @@ func runMultiLangCheckCommand(args []string) error {
 	var skippedFiles []string
 	var totalBytes int64
 	for _, f := range inv.Files {
-		if f.Excluded || f.Binary {
+		fd := langByPath[f.Path]
+		if f.Excluded || f.Binary || !language.IsRoutableStatus(fd.Status) {
 			continue
 		}
 		if f.Size > maxCheckFileBytes || totalBytes+f.Size > maxCheckTotalBytes {
@@ -265,11 +297,11 @@ func runMultiLangCheckCommand(args []string) error {
 			continue
 		}
 		totalBytes += int64(len(data))
-		fd := langByPath[f.Path]
 		targetFiles = append(targetFiles, analyzers.TargetFile{
 			Path:            f.Path,
 			Language:        fd.Language,
 			LanguageID:      fd.LanguageID,
+			IsManifest:      fd.IsManifest,
 			Embedded:        fd.Embedded,
 			Content:         string(data),
 			Status:          fd.Status,
@@ -353,20 +385,27 @@ func runMultiLangCheckCommand(args []string) error {
 func unresolvedAmbiguousFiles(plan planning.ExecutionPlan) []string {
 	var uncovered []string
 	for _, f := range plan.AmbiguousFiles {
-		covered := false
-		if f.Family != "" && plan.AllowsAmbiguousFamily() {
-			for _, selected := range plan.Selected {
-				if language.DeclaresFamily(selected.Analyzer.Languages, f.Family) {
-					covered = true
-					break
-				}
-			}
-		}
-		if !covered {
+		if !ambiguousFileCovered(f, plan) {
 			uncovered = append(uncovered, f.Path)
 		}
 	}
 	return uncovered
+}
+
+// ambiguousFileCovered reports whether a selected whole-file analyzer fully
+// covers an ambiguous file under the plan's explicit family policy.
+func ambiguousFileCovered(file planning.AmbiguousFile, plan planning.ExecutionPlan) bool {
+	if file.Family == "" || !plan.AllowsAmbiguousFamily() {
+		return false
+	}
+	for _, selected := range plan.Selected {
+		// Embedded-only analyzers never receive a whole ambiguous file.
+		receivesWholeFiles := selected.Analyzer.CanReceiveWholeFiles()
+		if receivesWholeFiles && language.DeclaresFamily(selected.Analyzer.Languages, file.Family) {
+			return true
+		}
+	}
+	return false
 }
 
 // printAmbiguousFiles keeps unresolved classifications visible in human output.

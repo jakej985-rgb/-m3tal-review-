@@ -20,14 +20,7 @@ var (
 type DartAnalyzer struct{}
 
 func (DartAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID:           "lang-dart",
-		Name:         "Dart language analysis",
-		Kind:         planning.KindLanguage,
-		Languages:    []string{"Dart"},
-		Capabilities: []string{"static"},
-		Description:  "Dart static and pattern analysis",
-	}
+	return planning.MustDefaultAnalyzer("lang-dart")
 }
 
 func (DartAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {

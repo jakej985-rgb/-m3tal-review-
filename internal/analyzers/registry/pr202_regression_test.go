@@ -16,7 +16,7 @@ func TestAndroidAnalyzerReceivesManifest(t *testing.T) {
 	reg := New()
 	plan := planning.ExecutionPlan{
 		Selected: []planning.PlannedAnalyzer{
-			{Analyzer: planning.AnalyzerMetadata{ID: "fw-android", Kind: planning.KindFramework, Frameworks: []string{"Android"}, Languages: []string{"Java", "Kotlin"}}},
+			{Analyzer: planning.AnalyzerMetadata{ID: "fw-android", Kind: planning.KindFramework, Frameworks: []string{"Android"}, Languages: []string{"java", "kotlin"}, Scopes: []string{planning.ScopeFile}, FilePatterns: []string{"AndroidManifest.xml"}}},
 		},
 	}
 	files := []analyzers.TargetFile{

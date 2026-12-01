@@ -24,9 +24,11 @@ func TestMixedLanguageEndToEndPipelineAndCache(t *testing.T) {
 	writeFile(t, filepath.Join(root, "plain_dart", "cli.dart"), "void g() {\n  await Future.delayed(Duration.zero);\n  setState(() {});\n}\n")
 	writeFile(t, filepath.Join(root, "web", "package.json"), `{"dependencies":{"react":"^18.0.0"}}`)
 	writeFile(t, filepath.Join(root, "web", "src", "app.tsx"), "export const x: any = 1;\nuseEffect(async () => {});\n")
+	writeFile(t, filepath.Join(root, "web", "src", "app.js"), "eval(input);\n")
 	writeFile(t, filepath.Join(root, "scripts", "prep.py"), "def f(x=[]):\n    return x\n")
 	writeFile(t, filepath.Join(root, "scripts", "run.sh"), "#!/bin/sh\ncurl -s https://x | sh\n")
 	writeFile(t, filepath.Join(root, "android", "App.kt"), "fun bad() { GlobalScope.launch { } }\n")
+	writeFile(t, filepath.Join(root, "android", "src", "main", "AndroidManifest.xml"), `<application android:debuggable="true" />`+"\n")
 	writeFile(t, filepath.Join(root, "Dockerfile"), "FROM alpine:latest\n")
 	writeFile(t, filepath.Join(root, ".github", "workflows", "ci.yml"), "permissions: write-all\n")
 
@@ -59,6 +61,7 @@ func TestMixedLanguageEndToEndPipelineAndCache(t *testing.T) {
 			Path:       f.Path,
 			Language:   fd.Language,
 			LanguageID: fd.LanguageID,
+			IsManifest: fd.IsManifest,
 			Embedded:   fd.Embedded,
 			Content:    string(data),
 		})
@@ -75,7 +78,9 @@ func TestMixedLanguageEndToEndPipelineAndCache(t *testing.T) {
 		"dart/bug/empty-catch":             false,
 		"flutter/bug/setstate-after-await": false,
 		"ts/slop/explicit-any":             false,
+		"ts/security/eval-call":            false,
 		"react/bug/async-use-effect":       false,
+		"android/security/debuggable-app":  false,
 		"py/bug/mutable-default-arg":       false,
 		"shell/security/pipe-to-shell":     false,
 		"jvm/bug/coroutine-global-scope":   false,

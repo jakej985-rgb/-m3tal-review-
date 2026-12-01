@@ -23,11 +23,7 @@ var (
 type DockerAnalyzer struct{}
 
 func (DockerAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID: "infra-docker", Name: "Docker analysis", Kind: planning.KindInfrastructure,
-		Frameworks: []string{"Docker"}, Capabilities: []string{"infrastructure"},
-		Description: "Dockerfile and Compose security checks",
-	}
+	return planning.MustDefaultAnalyzer("infra-docker")
 }
 
 func (DockerAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
@@ -62,11 +58,7 @@ func (DockerAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyze
 type GitHubActionsAnalyzer struct{}
 
 func (GitHubActionsAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID: "infra-gha", Name: "GitHub Actions analysis", Kind: planning.KindInfrastructure,
-		Frameworks: []string{"GitHub Actions"}, Capabilities: []string{"infrastructure"},
-		Description: "Workflow pinning, permissions, and script injection checks",
-	}
+	return planning.MustDefaultAnalyzer("infra-gha")
 }
 
 func (GitHubActionsAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
@@ -84,11 +76,7 @@ func (GitHubActionsAnalyzer) Analyze(_ context.Context, req analyzers.Request) (
 type TerraformAnalyzer struct{}
 
 func (TerraformAnalyzer) Metadata() planning.AnalyzerMetadata {
-	return planning.AnalyzerMetadata{
-		ID: "infra-terraform", Name: "Terraform analysis", Kind: planning.KindInfrastructure,
-		Frameworks: []string{"Terraform"}, Capabilities: []string{"infrastructure"},
-		Description: "Terraform CIDR and IaC misconfiguration checks",
-	}
+	return planning.MustDefaultAnalyzer("infra-terraform")
 }
 
 func (TerraformAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
