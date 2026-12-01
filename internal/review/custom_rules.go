@@ -52,32 +52,6 @@ var validCustomRuleCategories = map[string]bool{
 	"drift":      true,
 }
 
-var validLanguages = map[string]language.CodeLanguage{
-	"go":         language.LanguageGo,
-	"golang":     language.LanguageGo,
-	"javascript": language.LanguageJavaScript,
-	"js":         language.LanguageJavaScript,
-	"typescript": language.LanguageTypeScript,
-	"ts":         language.LanguageTypeScript,
-	"python":     language.LanguagePython,
-	"py":         language.LanguagePython,
-	"java":       language.LanguageJava,
-	"kotlin":     language.LanguageKotlin,
-	"kt":         language.LanguageKotlin,
-	"c":          language.LanguageC,
-	"cpp":        language.LanguageCpp,
-	"c++":        language.LanguageCpp,
-	"csharp":     language.LanguageCSharp,
-	"c#":         language.LanguageCSharp,
-	"rust":       language.LanguageRust,
-	"rs":         language.LanguageRust,
-	"swift":      language.LanguageSwift,
-	"php":        language.LanguagePHP,
-	"shell":      language.LanguageShell,
-	"sh":         language.LanguageShell,
-	"bash":       language.LanguageShell,
-}
-
 // CustomRulesConfig is the top-level schema for custom rules files.
 type CustomRulesConfig struct {
 	Version string          `json:"version" yaml:"version"`
@@ -204,7 +178,7 @@ func ValidateCustomRulesConfig(cfg *CustomRulesConfig) (CustomRuleValidationErro
 			if l == "all" || l == "*" || l == "any" {
 				continue
 			}
-			if _, ok := validLanguages[l]; !ok {
+			if language.NormalizeLanguage(l) == language.LanguageUnknown {
 				errs = append(errs, CustomRuleValidationError{RuleIndex: i, RuleID: id, Field: "languages", Reason: fmt.Sprintf("unrecognized language %q", lang)})
 			}
 		}
@@ -434,8 +408,8 @@ func buildCustomRule(def CustomRuleDef, repoRoot string) (*customRule, error) {
 				cr.allLanguages = true
 				break
 			}
-			if mapped, ok := validLanguages[l]; ok {
-				cr.languages[mapped] = true
+			if lang := language.NormalizeLanguage(l); lang != language.LanguageUnknown {
+				cr.languages[lang] = true
 			}
 		}
 	}

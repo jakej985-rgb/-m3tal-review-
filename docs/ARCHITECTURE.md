@@ -23,7 +23,7 @@ internal/review/history/      # JSONL history: record type, append/read,
                               # retention pruning, cross-process lock
 internal/review/fsutil/       # injectable fs operations for atomic writes
 internal/review/safetext/     # terminal/log control-character escaping
-internal/review/language/     # extension → language routing for analyzers
+internal/review/language/     # compatibility adapter for review-rule language targeting
 internal/review/slop/         # per-language code-quality analyzers
 internal/review/model/        # shared finding model
 internal/analyzers/           # unified multilingual Analyzer registry & adapters
@@ -151,9 +151,13 @@ Rules implement a common interface (`internal/review/rule.go`) returning
   optional `gitleaks`, `gosec`, `osv-scanner` binaries and the OSV HTTP API,
   only when explicitly requested.
 
-`internal/review/language/lang_checker.go` maps file extensions to languages
-so the slop router picks the right analyzer; common extensions without an
-analyzer are reported as unanalyzed, which marks the run incomplete.
+Language classification is owned by `internal/detection/language` (catalog,
+multi-evidence file detection, and override matching).
+`internal/review/language/lang_checker.go` is a compatibility adapter that
+converts those canonical results into the `CodeLanguage` shape used by the
+review and slop routers; it contains no extension table of its own. Common
+extensions without an analyzer are reported as unanalyzed, which marks the run
+incomplete.
 
 ## Storage layout (`.m3tal-review/`)
 

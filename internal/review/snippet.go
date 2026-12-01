@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/jakej985-rgb/m3tal-review/internal/review/language"
+	detectionlanguage "github.com/jakej985-rgb/m3tal-review/internal/detection/language"
 )
 
 // SnippetLineKind describes the diff context of a source line.
@@ -98,90 +98,52 @@ func NewSnippetGenerator(diff string, opts ...SnippetOption) *SnippetGenerator {
 	return g
 }
 
-// DetectLanguage maps file extensions and naming patterns to known language names.
+// DetectLanguage maps file extensions and naming patterns to display names for
+// syntax highlighting. Code languages come from the canonical catalog; only
+// presentation-only formats (JSON, TOML, CSS, XML, Markdown, protobuf,
+// GraphQL, HCL) are named locally because they have no catalog definition.
 func DetectLanguage(file string) string {
 	file = filepath.ToSlash(file)
 	base := strings.ToLower(path.Base(file))
-	if base == "dockerfile" || strings.HasPrefix(base, "dockerfile.") {
+	switch {
+	case base == "dockerfile" || strings.HasPrefix(base, "dockerfile."):
 		return "dockerfile"
-	}
-	if base == "makefile" || base == "gnumakefile" {
+	case base == "makefile" || base == "gnumakefile":
 		return "makefile"
-	}
-	if base == "go.mod" || base == "go.sum" {
+	case base == "go.mod" || base == "go.sum":
 		return "go"
-	}
-	if base == "cargo.toml" || base == "cargo.lock" {
+	case base == "cargo.toml" || base == "cargo.lock":
 		return "toml"
-	}
-	if base == ".gitignore" || base == ".gitattributes" {
+	case base == ".gitignore" || base == ".gitattributes":
 		return "git"
-	}
-	if strings.HasPrefix(base, ".env") {
+	case strings.HasPrefix(base, ".env"):
 		return "shell"
 	}
+
 	ext := strings.ToLower(path.Ext(file))
 	switch ext {
-	case ".go":
-		return "go"
-	case ".js", ".jsx", ".mjs", ".cjs":
-		return "javascript"
-	case ".ts", ".tsx", ".mts", ".cts":
-		return "typescript"
-	case ".py":
-		return "python"
-	case ".java":
-		return "java"
-	case ".kt", ".kts":
-		return "kotlin"
-	case ".c", ".h":
-		return "c"
-	case ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx":
-		return "cpp"
-	case ".cs", ".csx":
-		return "csharp"
-	case ".rs":
-		return "rust"
-	case ".swift":
-		return "swift"
-	case ".php", ".phtml":
-		return "php"
-	case ".rb":
-		return "ruby"
-	case ".lua":
-		return "lua"
-	case ".sh", ".bash", ".zsh":
-		return "shell"
 	case ".json":
 		return "json"
-	case ".yaml", ".yml":
-		return "yaml"
 	case ".toml":
 		return "toml"
-	case ".sql":
-		return "sql"
-	case ".html", ".htm":
-		return "html"
 	case ".css":
 		return "css"
 	case ".xml":
 		return "xml"
 	case ".md", ".markdown":
 		return "markdown"
-	case ".tf", ".hcl":
-		return "hcl"
 	case ".proto":
 		return "protobuf"
 	case ".graphql", ".gql":
 		return "graphql"
-	default:
-		checker := language.CodeChecker{}
-		lang := checker.Language(file)
-		if lang != language.LanguageUnknown {
-			return string(lang)
-		}
-		return "text"
+	case ".tf", ".hcl":
+		return "hcl"
 	}
+
+	if def, ok := detectionlanguage.DefinitionByExtension(ext); ok {
+		return def.ID
+	}
+	return "text"
 }
 
 // GenerateSnippet generates a diff-aware contextual snippet for a finding.

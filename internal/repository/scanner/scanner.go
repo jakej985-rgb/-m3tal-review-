@@ -9,7 +9,9 @@ import (
 	"strings"
 )
 
-const headerReadBytes = 2048
+// HeaderReadBytes is the number of leading bytes inspected for content
+// metadata such as shebangs and binary NUL bytes.
+const HeaderReadBytes = 2048
 
 // FileEntry represents a discovered file in the repository.
 type FileEntry struct {
@@ -215,16 +217,24 @@ func readHeader(path string) (string, bool) {
 		return "", false
 	}
 	defer f.Close()
-	var buf [headerReadBytes]byte
+	var buf [HeaderReadBytes]byte
 	n, err := io.ReadFull(f, buf[:])
 	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 		return "", false
 	}
-	slice := buf[:n]
-	if bytes.IndexByte(slice, 0) >= 0 {
-		return "", true // binary file
+	return HeaderFromContent(buf[:n])
+}
+
+// HeaderFromContent applies the scanner's bounded header rules to content
+// already in memory. Binary content returns an empty header.
+func HeaderFromContent(content []byte) (string, bool) {
+	if len(content) > HeaderReadBytes {
+		content = content[:HeaderReadBytes]
 	}
-	return string(slice), false
+	if bytes.IndexByte(content, 0) >= 0 {
+		return "", true
+	}
+	return string(content), false
 }
 
 func isGeneratedContent(base, header string) bool {

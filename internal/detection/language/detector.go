@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -148,6 +149,30 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 		return res.Languages[i].Name < res.Languages[j].Name
 	})
 	return res
+}
+
+// DetectFile classifies one file path and its content with the same rules as
+// repository detection, including the same bounded content header. It is the
+// supported entry point for per-file consumers (diff rules, audits, snippets)
+// that do not have a repository inventory.
+//
+// Repository-only context such as sibling C/C++ sources is not available here,
+// so an unresolved .h header is reported as ambiguous rather than guessed from
+// directory context. Override matching and every other classification rule are
+// shared with Detect, so the two entry points cannot drift.
+func DetectFile(filePath string, content []byte, overrides map[string]string) FileDetection {
+	normPath := filepath.ToSlash(filePath)
+	base := path.Base(normPath)
+	header, binary := scanner.HeaderFromContent(content)
+	entry := scanner.FileEntry{
+		Path:   normPath,
+		Ext:    strings.ToLower(path.Ext(base)),
+		Base:   base,
+		Size:   int64(len(content)),
+		Header: header,
+		Binary: binary,
+	}
+	return classifyFile(entry, scanner.RepositoryInventory{}, DetectConfig{Overrides: overrides}, false, false)
 }
 
 func classifyFile(f scanner.FileEntry, inv scanner.RepositoryInventory, cfg DetectConfig, hasCDir, hasCppDir bool) FileDetection {
@@ -374,9 +399,29 @@ func classifyFile(f scanner.FileEntry, inv scanner.RepositoryInventory, cfg Dete
 // in a deterministic order (longest pattern first, then lexicographic) instead
 // of Go's randomized map iteration order.
 func matchOverride(overrides map[string]string, f scanner.FileEntry) (pattern, target string, ok bool) {
+	return matchOverridePath(overrides, f.Path, f.Ext)
+}
+
+// matchOverridePath resolves the winning override for a slash-normalized path.
+// It preserves the legacy review formats: an extension (.go), an exact path
+// (scripts/run), a basename (legacy.h), a basename glob (*.custom), or a path
+// glob with ** recursion (internal/**/*.stub). Patterns are applied in a
+// deterministic order (longest first, then lexicographic) instead of Go's
+// randomized map iteration order.
+func matchOverridePath(overrides map[string]string, normPath, ext string) (pattern, target string, ok bool) {
 	if len(overrides) == 0 {
 		return "", "", false
 	}
+	// Exact path and basename matches always win over globs, matching the
+	// legacy review-checker precedence.
+	if target, found := overrides[normPath]; found {
+		return normPath, target, true
+	}
+	base := path.Base(normPath)
+	if target, found := overrides[base]; found {
+		return base, target, true
+	}
+
 	patterns := make([]string, 0, len(overrides))
 	for pat := range overrides {
 		patterns = append(patterns, pat)
@@ -388,14 +433,48 @@ func matchOverride(overrides map[string]string, f scanner.FileEntry) (pattern, t
 		return patterns[i] < patterns[j]
 	})
 	for _, pat := range patterns {
-		if strings.EqualFold(pat, f.Ext) || pat == f.Path {
+		if strings.EqualFold(pat, ext) {
 			return pat, overrides[pat], true
 		}
-		if matched, _ := filepath.Match(pat, f.Path); matched {
+		if !strings.ContainsAny(pat, "*?[") {
+			continue
+		}
+		if !strings.Contains(pat, "/") {
+			if matched, _ := path.Match(pat, base); matched {
+				return pat, overrides[pat], true
+			}
+			continue
+		}
+		if matchOverrideGlob(pat, normPath) {
 			return pat, overrides[pat], true
 		}
 	}
 	return "", "", false
+}
+
+func matchOverrideGlob(pattern, file string) bool {
+	patternParts := strings.Split(pattern, "/")
+	fileParts := strings.Split(file, "/")
+	return matchOverrideGlobParts(patternParts, fileParts, 0, 0)
+}
+
+func matchOverrideGlobParts(patternParts, fileParts []string, pi, fi int) bool {
+	if pi == len(patternParts) {
+		return fi == len(fileParts)
+	}
+	if patternParts[pi] == "**" {
+		for next := fi; next <= len(fileParts); next++ {
+			if matchOverrideGlobParts(patternParts, fileParts, pi+1, next) {
+				return true
+			}
+		}
+		return false
+	}
+	if fi == len(fileParts) {
+		return false
+	}
+	matched, err := path.Match(patternParts[pi], fileParts[fi])
+	return err == nil && matched && matchOverrideGlobParts(patternParts, fileParts, pi+1, fi+1)
 }
 
 func displayName(id string) string {
@@ -532,6 +611,8 @@ func detectShebang(header string) (string, string) {
 		return "javascript", firstLine
 	case strings.Contains(lower, "ruby"):
 		return "ruby", firstLine
+	case strings.Contains(lower, "php"):
+		return "php", firstLine
 	}
 	return "", ""
 }

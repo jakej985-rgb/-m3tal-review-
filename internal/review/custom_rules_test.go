@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jakej985-rgb/m3tal-review/internal/review/language"
 )
 
 func TestLoadValidCustomRules(t *testing.T) {
@@ -362,6 +364,43 @@ func TestFindCustomRulesFile(t *testing.T) {
 	}
 	if found := FindCustomRulesFile(tmpDir, "custom.yaml"); found != explicit {
 		t.Errorf("expected explicit %q, got %q", explicit, found)
+	}
+}
+
+func TestCustomRuleLanguagesUseCanonicalCatalog(t *testing.T) {
+	def := CustomRuleDef{
+		ID:        "canonical-aliases",
+		Name:      "Name",
+		Severity:  "high",
+		Category:  "security",
+		Message:   "msg",
+		Languages: []string{"golang", "C++"},
+		Pattern:   "pat",
+	}
+
+	errs, err := ValidateCustomRulesConfig(&CustomRulesConfig{Rules: []CustomRuleDef{def}})
+	if err != nil {
+		t.Fatalf("validate custom rules: %v", err)
+	}
+	if len(errs) != 0 {
+		t.Fatalf("canonical aliases should validate, got %v", errs)
+	}
+
+	rule, err := buildCustomRule(def, "")
+	if err != nil {
+		t.Fatalf("build custom rule: %v", err)
+	}
+	if len(rule.languages) != 2 || !rule.languages[language.LanguageGo] || !rule.languages[language.LanguageCpp] {
+		t.Fatalf("aliases should normalize to exactly the canonical review languages, got %v", rule.languages)
+	}
+
+	def.Languages = []string{"yaml"}
+	errs, err = ValidateCustomRulesConfig(&CustomRulesConfig{Rules: []CustomRuleDef{def}})
+	if err != nil {
+		t.Fatalf("validate canonical-only language: %v", err)
+	}
+	if len(errs) != 1 || errs[0].Field != "languages" {
+		t.Fatalf("canonical-only language without a review analyzer must be rejected, got %v", errs)
 	}
 }
 

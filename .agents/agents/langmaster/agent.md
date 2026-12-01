@@ -27,7 +27,8 @@ You coordinate between the individual language specialists (`go_lang`, `python_l
 
 ## Scope & Target Codebase Areas
 - **Language Detection & Metadata**:
-  - `internal/review/language/` (`lang_checker.go`, `lang_checker_test.go`)
+  - `internal/detection/language/` (canonical catalog, detector, and per-file adapter)
+  - `internal/review/language/` (`lang_checker.go` compatibility facade; no extension table)
 - **AST Synthesizers & Categorization**:
   - `internal/prreview/ast_synthesizer.go` (Symbol extraction, routes, schemas, models, taxonomy)
   - `internal/prreview/diff_analyzer.go`
@@ -57,7 +58,7 @@ When processing files or diffs for specific programming languages, you can invok
 ## Operating Instructions & Workflow
 
 1. **Classify Changes by Language & Taxonomy**:
-   - Inspect diffs or target paths using `internal/review/language`.
+   - Inspect diffs or target paths using the canonical `internal/detection/language` detector; review rules consume it through `internal/review/language`.
    - Categorize files according to architectural impact: Core Logic, Architecture & APIs, Tests, Documentation, Configuration, CI/CD, or Security.
 
 2. **Delegate or Synthesize**:
