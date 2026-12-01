@@ -28,6 +28,11 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 
 	langStats := make(map[string]*LanguageInfo)
 	langEvidenceSet := make(map[string]map[string]bool)
+	// Manifest evidence can be visited before its language's first source file
+	// (inventory order is not semantically meaningful). Hold it until the
+	// language bucket exists so evidence does not depend on walk order.
+	pendingManifestEvidence := make(map[string][]string)
+	pendingManifestSeen := make(map[string]map[string]bool)
 
 	hasCppDir := false
 	hasCDir := false
@@ -46,6 +51,12 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 			info = &LanguageInfo{ID: def.ID, Name: def.DisplayName, Tier: def.Tier, Confidence: conf}
 			langStats[def.ID] = info
 			langEvidenceSet[def.ID] = make(map[string]bool)
+			for _, e := range pendingManifestEvidence[def.ID] {
+				if !langEvidenceSet[def.ID][e] {
+					langEvidenceSet[def.ID][e] = true
+					info.Evidence = append(info.Evidence, e)
+				}
+			}
 		}
 		info.FileCount++
 		if conf > info.Confidence {
@@ -86,12 +97,18 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 			}
 			if fd.IsManifest {
 				// Retain manifest evidence without inflating source-file counts.
-				if info, ok := langStats[def.ID]; ok {
-					for _, e := range fd.Evidence {
-						if !langEvidenceSet[def.ID][e] {
-							langEvidenceSet[def.ID][e] = true
-							info.Evidence = append(info.Evidence, e)
-						}
+				if pendingManifestSeen[def.ID] == nil {
+					pendingManifestSeen[def.ID] = make(map[string]bool)
+				}
+				for _, e := range fd.Evidence {
+					if pendingManifestSeen[def.ID][e] {
+						continue
+					}
+					pendingManifestSeen[def.ID][e] = true
+					pendingManifestEvidence[def.ID] = append(pendingManifestEvidence[def.ID], e)
+					if info, ok := langStats[def.ID]; ok && !langEvidenceSet[def.ID][e] {
+						langEvidenceSet[def.ID][e] = true
+						info.Evidence = append(info.Evidence, e)
 					}
 				}
 				continue
@@ -149,6 +166,14 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 		}
 		return res.Languages[i].Name < res.Languages[j].Name
 	})
+	// Detection must not depend on filesystem traversal or inventory insertion
+	// order: the same repository always produces the same ordered evidence.
+	sort.Slice(res.Files, func(i, j int) bool { return res.Files[i].Path < res.Files[j].Path })
+	sort.Strings(res.Excluded)
+	sort.Strings(res.Ambiguous)
+	sort.Strings(res.Unknown)
+	sort.Strings(res.Binary)
+	sort.Strings(res.Warnings)
 	return res
 }
 
