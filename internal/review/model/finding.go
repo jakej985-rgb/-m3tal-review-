@@ -51,6 +51,10 @@ type Finding struct {
 	AdvisoryIDs   []string            `json:"advisory_ids,omitempty"`
 	File          string              `json:"file"`
 	Line          int                 `json:"line"`
+	StartByte     int                 `json:"start_byte,omitempty"`
+	EndByte       int                 `json:"end_byte,omitempty"`
+	StartColumn   int                 `json:"start_column,omitempty"`
+	EndColumn     int                 `json:"end_column,omitempty"`
 	Message       string              `json:"message"`
 	Remediation   string              `json:"remediation,omitempty"`
 	Signature     string              `json:"signature,omitempty"`
