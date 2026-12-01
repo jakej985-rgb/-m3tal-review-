@@ -2,6 +2,7 @@ package planning
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -185,9 +186,21 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 		}
 	}
 
+	ctx := planContext{
+		detectedLangs:       detectedLangs,
+		embeddedLangs:       embeddedLangs,
+		embeddedRegions:     embeddedRegions,
+		embeddedRegionCount: embeddedRegionCount,
+		detectedFW:          detectedFW,
+		buildNames:          buildNames,
+		ambiguousByFamily:   ambiguousByFamily,
+		policy:              policy,
+		profile:             profile,
+		files:               det.Files,
+	}
 	for _, a := range catalog {
 		if disabled[strings.ToLower(a.ID)] {
-			plan.Skipped = append(plan.Skipped, SkippedAnalyzer{Analyzer: a, Reason: "disabled by configuration"})
+			skipAnalyzer(&plan, a, "disabled by configuration")
 			continue
 		}
 		if missing, known := firstMissingCapability(a.Requires, availableCapabilities); missing != "" {
@@ -195,205 +208,266 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 			if known {
 				reason = fmt.Sprintf("requires unavailable capability %q", missing)
 			}
-			plan.Skipped = append(plan.Skipped, SkippedAnalyzer{Analyzer: a, Reason: reason})
+			skipAnalyzer(&plan, a, reason)
 			continue
 		}
 		if len(a.Profiles) > 0 && !containsIgnoreCase(a.Profiles, profile) {
-			plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
-				Analyzer: a,
-				Reason:   fmt.Sprintf("not enabled for profile %q (requires %s)", profile, strings.Join(a.Profiles, ", ")),
-			})
+			reason := fmt.Sprintf(
+				"not enabled for profile %q (requires %s)",
+				profile, strings.Join(a.Profiles, ", "),
+			)
+			skipAnalyzer(&plan, a, reason)
 			continue
 		}
 		if len(langFilter) > 0 && len(a.Languages) > 0 && !language.FilterMatches(a.Languages, langFilter) {
-			plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
-				Analyzer: a,
-				Reason:   "excluded by --language filter",
-			})
+			skipAnalyzer(&plan, a, "excluded by --language filter")
 			continue
 		}
-
 		switch a.Kind {
 		case KindLanguage, KindSemantic:
-			if len(a.Languages) == 0 && a.SupportsEmbedded() && !a.CanReceiveWholeFiles() {
-				if embeddedRegionCount == 0 {
-					plan.Skipped = append(plan.Skipped, SkippedAnalyzer{Analyzer: a, Reason: "no embedded language regions detected"})
-					continue
-				}
-				plan.Selected = append(plan.Selected, PlannedAnalyzer{
-					Analyzer: a,
-					Reason:   fmt.Sprintf("detected %d embedded language region(s)", embeddedRegionCount),
-				})
-				continue
-			}
-			matchedLang := ""
-			standaloneCount := 0
-			embeddedEvidenceCount := 0
-			for _, lang := range a.Languages {
-				for _, id := range language.ExpandLanguage(lang) {
-					if n := detectedLangs[id]; n > 0 {
-						if matchedLang == "" {
-							matchedLang = lang
-						}
-						standaloneCount += n
-					}
-					if n := embeddedLangs[id]; n > 0 {
-						if matchedLang == "" {
-							matchedLang = lang
-						}
-						embeddedEvidenceCount += n
-					}
-				}
-			}
-			fileCount := standaloneCount
-			if !a.CanReceiveWholeFiles() {
-				fileCount = 0
-			}
-			embeddedCount := embeddedEvidenceCount
-			if !a.SupportsEmbedded() {
-				embeddedCount = 0
-			}
-			// Match the family once: the same count feeds routing under the
-			// explicit family policy and the skip diagnostic under skip.
-			ambigFamily, ambigFamilyCount := matchingAmbiguousFamily(a.Languages, ambiguousByFamily)
-			if !a.CanReceiveWholeFiles() {
-				ambigFamily = ""
-				ambigFamilyCount = 0
-			}
-			ambigCount := 0
-			if policy == AmbiguousHeadersFamily {
-				ambigCount = ambigFamilyCount
-			}
-			if fileCount == 0 && embeddedCount == 0 && ambigCount == 0 {
-				reason := fmt.Sprintf("no %s files detected", languageLabels(a.Languages))
-				switch {
-				case standaloneCount > 0 && !a.CanReceiveWholeFiles() && a.SupportsEmbedded():
-					reason = fmt.Sprintf("only standalone %s content detected; analyzer declares embedded-only scope", languageLabel(matchedLang))
-				case embeddedEvidenceCount > 0 && !a.SupportsEmbedded():
-					reason = fmt.Sprintf("only embedded %s content detected; analyzer does not declare embedded scope", languageLabel(matchedLang))
-				case ambigFamilyCount > 0:
-					reason += fmt.Sprintf("; %d ambiguous header(s) left unresolved (use --ambiguous-headers=family or an explicit language override)", ambigFamilyCount)
-				}
-				plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
-					Analyzer: a,
-					Reason:   reason,
-				})
-				continue
-			}
-			if fileCount == 0 && embeddedCount == 0 && ambigCount > 0 {
-				plan.Selected = append(plan.Selected, PlannedAnalyzer{
-					Analyzer: a,
-					Reason:   fmt.Sprintf("%d ambiguous %s header(s) allowed by explicit family policy", ambigCount, languageLabel(ambigFamily)),
-				})
-				continue
-			}
-			reason := fmt.Sprintf("detected %d %s file(s)", fileCount, languageLabel(matchedLang))
-			if fileCount == 0 {
-				reason = fmt.Sprintf("embedded %s in %d host file(s)", languageLabel(matchedLang), embeddedCount)
-			} else if embeddedCount > 0 {
-				reason = fmt.Sprintf("detected %d %s file(s); embedded in %d host file(s)", fileCount, languageLabel(matchedLang), embeddedCount)
-			}
-			if ambigCount > 0 {
-				reason += fmt.Sprintf("; %d ambiguous %s header(s) allowed by explicit family policy", ambigCount, languageLabel(ambigFamily))
-			}
-			plan.Selected = append(plan.Selected, PlannedAnalyzer{
-				Analyzer: a,
-				Reason:   reason,
-			})
-
+			ctx.addLanguageAnalyzer(&plan, a)
 		case KindFramework, KindInfrastructure:
-			matchedFW := ""
-			for _, fw := range a.Frameworks {
-				if _, ok := detectedFW[strings.ToLower(fw)]; ok {
-					matchedFW = fw
-					break
-				}
-			}
-			if matchedFW == "" {
-				plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
-					Analyzer: a,
-					Reason:   fmt.Sprintf("%s not detected", strings.Join(a.Frameworks, "/")),
-				})
-				continue
-			}
-			if a.SupportsEmbedded() && !a.CanReceiveWholeFiles() {
-				evidence := embeddedRegionEvidence(a.Languages, embeddedRegions, embeddedRegionCount)
-				if evidence == 0 {
-					plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
-						Analyzer: a,
-						Reason:   fmt.Sprintf("%s detected but no embedded %s regions detected", matchedFW, languageLabels(a.Languages)),
-					})
-					continue
-				}
-			}
-			if !a.IsRepositoryWide() && len(a.FilePatterns) > 0 {
-				if matchingScopeFiles(a.FilePatterns, det.Files, frameworkRootsFor(a, detectedFW)) == 0 {
-					plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
-						Analyzer: a,
-						Reason:   fmt.Sprintf("%s detected but no files match declared scope %s", matchedFW, strings.Join(a.FilePatterns, ", ")),
-					})
-					continue
-				}
-			}
-			plan.Selected = append(plan.Selected, PlannedAnalyzer{
-				Analyzer: a,
-				Reason:   fmt.Sprintf("detected %s", matchedFW),
-			})
-
+			ctx.addFrameworkAnalyzer(&plan, a)
 		default:
-			if containsIgnoreCase(a.Requires, "dependencies") {
-				if len(buildNames) == 0 {
-					plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
-						Analyzer: a,
-						Reason:   "no package/build manifest detected",
-					})
-					continue
-				}
-				plan.Selected = append(plan.Selected, PlannedAnalyzer{
-					Analyzer: a,
-					Reason:   fmt.Sprintf("detected build system(s): %s", strings.Join(buildNames, ", ")),
-				})
-				continue
-			}
-			if a.SupportsEmbedded() && !a.CanReceiveWholeFiles() {
-				evidence := embeddedRegionEvidence(a.Languages, embeddedRegions, embeddedRegionCount)
-				if evidence == 0 {
-					plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
-						Analyzer: a,
-						Reason:   fmt.Sprintf("no embedded %s regions detected", languageLabels(a.Languages)),
-					})
-					continue
-				}
-				plan.Selected = append(plan.Selected, PlannedAnalyzer{
-					Analyzer: a,
-					Reason:   fmt.Sprintf("detected %d embedded %s region(s)", evidence, languageLabels(a.Languages)),
-				})
-				continue
-			}
-			if !a.IsRepositoryWide() && len(a.FilePatterns) > 0 {
-				matched := matchingScopeFiles(a.FilePatterns, det.Files, nil)
-				if matched == 0 {
-					plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
-						Analyzer: a,
-						Reason:   fmt.Sprintf("no files match declared scope %s", strings.Join(a.FilePatterns, ", ")),
-					})
-					continue
-				}
-				plan.Selected = append(plan.Selected, PlannedAnalyzer{
-					Analyzer: a,
-					Reason:   fmt.Sprintf("enabled for profile %q; %d file(s) match declared scope %s", profile, matched, strings.Join(a.FilePatterns, ", ")),
-				})
-				continue
-			}
-			plan.Selected = append(plan.Selected, PlannedAnalyzer{
-				Analyzer: a,
-				Reason:   fmt.Sprintf("enabled for profile %q; %s", profile, analyzerScopeReason(a)),
-			})
+			ctx.addDefaultAnalyzer(&plan, a)
 		}
 	}
 
 	sortPlan(&plan)
 	return plan
+}
+
+// planContext carries the detection snapshot shared by the per-kind selection
+// helpers so the selection branches stay small and independently readable.
+type planContext struct {
+	detectedLangs       map[string]int
+	embeddedLangs       map[string]int
+	embeddedRegions     map[string]int
+	embeddedRegionCount int
+	detectedFW          map[string]framework.FrameworkInfo
+	buildNames          []string
+	ambiguousByFamily   map[string]int
+	policy              string
+	profile             string
+	files               []language.FileDetection
+}
+
+func skipAnalyzer(plan *ExecutionPlan, analyzer AnalyzerMetadata, reason string) {
+	plan.Skipped = append(plan.Skipped, SkippedAnalyzer{Analyzer: analyzer, Reason: reason})
+}
+
+func selectAnalyzer(plan *ExecutionPlan, analyzer AnalyzerMetadata, reason string) {
+	plan.Selected = append(plan.Selected, PlannedAnalyzer{Analyzer: analyzer, Reason: reason})
+}
+
+// addLanguageAnalyzer selects or skips one language/semantic catalog entry.
+func (c planContext) addLanguageAnalyzer(plan *ExecutionPlan, analyzer AnalyzerMetadata) {
+	if len(analyzer.Languages) == 0 && analyzer.SupportsEmbedded() && !analyzer.CanReceiveWholeFiles() {
+		if c.embeddedRegionCount == 0 {
+			skipAnalyzer(plan, analyzer, "no embedded language regions detected")
+			return
+		}
+		reason := fmt.Sprintf("detected %d embedded language region(s)", c.embeddedRegionCount)
+		selectAnalyzer(plan, analyzer, reason)
+		return
+	}
+
+	matchedLang, standaloneCount, embeddedEvidenceCount := c.languageEvidence(analyzer.Languages)
+	fileCount := standaloneCount
+	if !analyzer.CanReceiveWholeFiles() {
+		fileCount = 0
+	}
+	embeddedCount := embeddedEvidenceCount
+	if !analyzer.SupportsEmbedded() {
+		embeddedCount = 0
+	}
+	ambigFamily, ambigFamilyCount := c.ambiguousEvidence(analyzer)
+	ambigCount := 0
+	if c.policy == AmbiguousHeadersFamily {
+		ambigCount = ambigFamilyCount
+	}
+
+	if fileCount == 0 && embeddedCount == 0 && ambigCount == 0 {
+		reason := languageSkipReason(
+			analyzer, matchedLang, standaloneCount, embeddedEvidenceCount, ambigFamilyCount,
+		)
+		skipAnalyzer(plan, analyzer, reason)
+		return
+	}
+	if fileCount == 0 && embeddedCount == 0 && ambigCount > 0 {
+		selectAnalyzer(plan, analyzer, fmt.Sprintf(
+			"%d ambiguous %s header(s) allowed by explicit family policy",
+			ambigCount, languageLabel(ambigFamily),
+		))
+		return
+	}
+	reason := languageSelectionReason(matchedLang, fileCount, embeddedCount, ambigCount, ambigFamily)
+	selectAnalyzer(plan, analyzer, reason)
+}
+
+func (c planContext) languageEvidence(declared []string) (string, int, int) {
+	matchedLang := ""
+	standaloneCount := 0
+	embeddedEvidenceCount := 0
+	for _, lang := range declared {
+		for _, id := range language.ExpandLanguage(lang) {
+			if c.detectedLangs[id] > 0 {
+				matchedLang = firstNonEmpty(matchedLang, lang)
+				standaloneCount = standaloneCount + c.detectedLangs[id]
+			}
+			if c.embeddedLangs[id] > 0 {
+				matchedLang = firstNonEmpty(matchedLang, lang)
+				embeddedEvidenceCount = embeddedEvidenceCount + c.embeddedLangs[id]
+			}
+		}
+	}
+	return matchedLang, standaloneCount, embeddedEvidenceCount
+}
+
+func (c planContext) ambiguousEvidence(analyzer AnalyzerMetadata) (string, int) {
+	if !analyzer.CanReceiveWholeFiles() {
+		return "", 0
+	}
+	return matchingAmbiguousFamily(analyzer.Languages, c.ambiguousByFamily)
+}
+
+func languageSkipReason(
+	analyzer AnalyzerMetadata,
+	matchedLang string,
+	standaloneCount, embeddedEvidenceCount, ambigFamilyCount int,
+) string {
+	reason := fmt.Sprintf("no %s files detected", languageLabels(analyzer.Languages))
+	switch {
+	case standaloneCount > 0 && !analyzer.CanReceiveWholeFiles() && analyzer.SupportsEmbedded():
+		return fmt.Sprintf(
+			"only standalone %s content detected; analyzer declares embedded-only scope",
+			languageLabel(matchedLang),
+		)
+	case embeddedEvidenceCount > 0 && !analyzer.SupportsEmbedded():
+		return fmt.Sprintf(
+			"only embedded %s content detected; analyzer does not declare embedded scope",
+			languageLabel(matchedLang),
+		)
+	case ambigFamilyCount > 0:
+		reason += fmt.Sprintf(
+			"; %d ambiguous header(s) left unresolved (use --ambiguous-headers=family or an explicit language override)",
+			ambigFamilyCount,
+		)
+	}
+	return reason
+}
+
+func languageSelectionReason(matchedLang string, fileCount, embeddedCount, ambigCount int, ambigFamily string) string {
+	reason := fmt.Sprintf("detected %d %s file(s)", fileCount, languageLabel(matchedLang))
+	if fileCount == 0 {
+		reason = fmt.Sprintf("embedded %s in %d host file(s)", languageLabel(matchedLang), embeddedCount)
+	} else if embeddedCount > 0 {
+		reason = fmt.Sprintf(
+			"detected %d %s file(s); embedded in %d host file(s)",
+			fileCount, languageLabel(matchedLang), embeddedCount,
+		)
+	}
+	if ambigCount == 0 {
+		return reason
+	}
+	return reason + fmt.Sprintf(
+		"; %d ambiguous %s header(s) allowed by explicit family policy",
+		ambigCount, languageLabel(ambigFamily),
+	)
+}
+
+// addFrameworkAnalyzer selects or skips one framework/infrastructure entry.
+func (c planContext) addFrameworkAnalyzer(plan *ExecutionPlan, analyzer AnalyzerMetadata) {
+	matchedFW := c.matchedFramework(analyzer.Frameworks)
+	if matchedFW == "" {
+		skipAnalyzer(plan, analyzer, fmt.Sprintf("%s not detected", strings.Join(analyzer.Frameworks, "/")))
+		return
+	}
+	if reason := c.frameworkScopeReason(analyzer, matchedFW); reason != "" {
+		skipAnalyzer(plan, analyzer, reason)
+		return
+	}
+	selectAnalyzer(plan, analyzer, fmt.Sprintf("detected %s", matchedFW))
+}
+
+func (c planContext) matchedFramework(names []string) string {
+	index := slices.IndexFunc(names, func(name string) bool {
+		_, ok := c.detectedFW[strings.ToLower(name)]
+		return ok
+	})
+	if index < 0 {
+		return ""
+	}
+	return names[index]
+}
+
+func (c planContext) frameworkScopeReason(analyzer AnalyzerMetadata, matchedFW string) string {
+	if analyzer.SupportsEmbedded() && !analyzer.CanReceiveWholeFiles() {
+		evidence := embeddedRegionEvidence(analyzer.Languages, c.embeddedRegions, c.embeddedRegionCount)
+		if evidence == 0 {
+			return fmt.Sprintf(
+				"%s detected but no embedded %s regions detected",
+				matchedFW, languageLabels(analyzer.Languages),
+			)
+		}
+	}
+	if !analyzer.IsRepositoryWide() && len(analyzer.FilePatterns) > 0 {
+		roots := frameworkRootsFor(analyzer, c.detectedFW)
+		if matchingScopeFiles(analyzer.FilePatterns, c.files, roots) == 0 {
+			return fmt.Sprintf(
+				"%s detected but no files match declared scope %s",
+				matchedFW, strings.Join(analyzer.FilePatterns, ", "),
+			)
+		}
+	}
+	return ""
+}
+
+// addDefaultAnalyzer selects or skips one catalog entry that has no explicit
+// language or framework kind.
+func (c planContext) addDefaultAnalyzer(plan *ExecutionPlan, analyzer AnalyzerMetadata) {
+	if containsIgnoreCase(analyzer.Requires, "dependencies") {
+		if len(c.buildNames) == 0 {
+			skipAnalyzer(plan, analyzer, "no package/build manifest detected")
+			return
+		}
+		reason := fmt.Sprintf("detected build system(s): %s", strings.Join(c.buildNames, ", "))
+		selectAnalyzer(plan, analyzer, reason)
+		return
+	}
+	if analyzer.SupportsEmbedded() && !analyzer.CanReceiveWholeFiles() {
+		evidence := embeddedRegionEvidence(analyzer.Languages, c.embeddedRegions, c.embeddedRegionCount)
+		if evidence == 0 {
+			skipAnalyzer(plan, analyzer, fmt.Sprintf("no embedded %s regions detected", languageLabels(analyzer.Languages)))
+			return
+		}
+		reason := fmt.Sprintf("detected %d embedded %s region(s)", evidence, languageLabels(analyzer.Languages))
+		selectAnalyzer(plan, analyzer, reason)
+		return
+	}
+	if !analyzer.IsRepositoryWide() && len(analyzer.FilePatterns) > 0 {
+		matched := matchingScopeFiles(analyzer.FilePatterns, c.files, nil)
+		if matched == 0 {
+			reason := fmt.Sprintf("no files match declared scope %s", strings.Join(analyzer.FilePatterns, ", "))
+			skipAnalyzer(plan, analyzer, reason)
+			return
+		}
+		reason := fmt.Sprintf(
+			"enabled for profile %q; %d file(s) match declared scope %s",
+			c.profile, matched, strings.Join(analyzer.FilePatterns, ", "),
+		)
+		selectAnalyzer(plan, analyzer, reason)
+		return
+	}
+	reason := fmt.Sprintf("enabled for profile %q; %s", c.profile, analyzerScopeReason(analyzer))
+	selectAnalyzer(plan, analyzer, reason)
+}
+
+func firstNonEmpty(current, candidate string) string {
+	if current == "" {
+		return candidate
+	}
+	return current
 }
 
 // firstMissingCapability returns the first required capability that this build
@@ -421,7 +495,7 @@ func matchingScopeFiles(patterns []string, files []language.FileDetection, roots
 		if !language.IsRoutableFile(file) {
 			continue
 		}
-		if len(roots) > 0 && !matchesFrameworkRoot(file.Path, roots) {
+		if len(roots) > 0 && !PathWithinRoots(file.Path, roots) {
 			continue
 		}
 		if MatchAnyFilePattern(patterns, file.Path) {
@@ -443,15 +517,6 @@ func frameworkRootsFor(meta AnalyzerMetadata, detected map[string]framework.Fram
 	return roots
 }
 
-func matchesFrameworkRoot(filePath string, roots []string) bool {
-	for _, root := range roots {
-		if root == "." || root == "" || filePath == root || strings.HasPrefix(filePath, root+"/") {
-			return true
-		}
-	}
-	return false
-}
-
 // embeddedRegionEvidence counts the embedded regions an analyzer can route.
 // An analyzer with no language declaration receives every embedded region.
 func embeddedRegionEvidence(declared []string, byLanguage map[string]int, total int) int {
@@ -459,15 +524,19 @@ func embeddedRegionEvidence(declared []string, byLanguage map[string]int, total 
 		return total
 	}
 	seen := make(map[string]bool, len(declared))
-	evidence := 0
+	ids := make([]string, 0, len(declared))
 	for _, lang := range declared {
 		for _, id := range language.ExpandLanguage(lang) {
 			if seen[id] {
 				continue
 			}
 			seen[id] = true
-			evidence += byLanguage[id]
+			ids = append(ids, id)
 		}
+	}
+	evidence := 0
+	for _, id := range ids {
+		evidence = evidence + byLanguage[id]
 	}
 	return evidence
 }
@@ -569,10 +638,7 @@ func matchingAmbiguousFamily(declared []string, counts map[string]int) (string, 
 }
 
 func containsIgnoreCase(list []string, target string) bool {
-	for _, item := range list {
-		if strings.EqualFold(item, target) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(list, func(item string) bool {
+		return strings.EqualFold(item, target)
+	})
 }

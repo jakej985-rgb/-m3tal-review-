@@ -188,7 +188,10 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 		// Route from the registered implementation, not the plan's copy. A
 		// stale or forged plan must not broaden execution scope.
 		registeredMeta := planning.NormalizeAnalyzerMetadata(a.Metadata())
-		targetFiles := selectFilesForAnalyzer(registeredMeta, files, byLang, embeddedByLang, fwRoots, plan.AllowsAmbiguousFamily())
+		targetFiles := selectFilesForAnalyzer(
+			registeredMeta, files, byLang, embeddedByLang, fwRoots,
+			plan.AllowsAmbiguousFamily(),
+		)
 		wg.Add(1)
 		go func(an Analyzer, id string, tf []TargetFile) {
 			defer wg.Done()
@@ -261,7 +264,7 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 		if seen[key] {
 			return
 		}
-		if len(roots) > 0 && !matchesAnyRoot(f.Path, roots) {
+		if len(roots) > 0 && !planning.PathWithinRoots(f.Path, roots) {
 			return
 		}
 		seen[key] = true
@@ -278,68 +281,85 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 	}
 
 	// A repository-wide analyzer declares that it needs the whole inventory.
-	if meta.IsRepositoryWide() {
-		for _, f := range all {
-			add(f)
-		}
-		if meta.SupportsEmbedded() {
-			addEmbedded()
-		}
-		return out
-	}
-
 	// Empty selectors preserve the historical repository-wide fallback for
 	// file-scoped analyzers. Declared embedded-only analyzers still receive
 	// only projected regions, never whole host files.
-	if len(meta.Languages) == 0 && len(meta.FilePatterns) == 0 {
+	switch {
+	case meta.IsRepositoryWide():
+		for _, f := range all {
+			add(f)
+		}
+		addEmbeddedIfDeclared(meta, addEmbedded)
+	case len(meta.Languages) == 0 && len(meta.FilePatterns) == 0:
 		if meta.HasFileScope() {
 			for _, f := range all {
 				add(f)
 			}
 		}
-		if meta.SupportsEmbedded() {
-			addEmbedded()
+		addEmbeddedIfDeclared(meta, addEmbedded)
+	default:
+		if meta.HasFileScope() {
+			addLanguageFiles(add, meta.Languages, byLang)
+			addPatternFiles(add, meta.FilePatterns, all)
 		}
-		return out
-	}
-
-	if meta.HasFileScope() {
-		for _, lang := range meta.Languages {
-			keys := language.ExpandLanguage(lang)
-			if len(keys) == 0 {
-				keys = []string{lang}
-			}
-			for _, key := range keys {
-				for _, f := range byLang[key] {
-					if f.IsManifest {
-						continue
-					}
-					add(f)
-				}
-			}
-		}
-		if len(meta.FilePatterns) > 0 {
-			for _, f := range all {
-				if planning.MatchAnyFilePattern(meta.FilePatterns, f.Path) {
-					add(f)
-				}
-			}
-		}
-	}
-	if meta.SupportsEmbedded() {
-		addEmbedded()
-	}
-	if allowAmbiguousFamily && meta.HasFileScope() && len(meta.Languages) > 0 {
-		for _, f := range all {
-			if f.Status != language.Ambiguous || f.AmbiguousFamily == "" {
-				continue
-			}
-			if language.DeclaresFamily(meta.Languages, f.AmbiguousFamily) {
-				add(f)
-			}
+		addEmbeddedIfDeclared(meta, addEmbedded)
+		if allowAmbiguousFamily && meta.HasFileScope() && len(meta.Languages) > 0 {
+			addAmbiguousFamilyFiles(add, meta.Languages, all)
 		}
 	}
 	return out
+}
+
+func addLanguageFiles(add func(TargetFile), languages []string, byLang map[string][]TargetFile) {
+	for _, lang := range languages {
+		for _, key := range languageRoutingKeys(lang) {
+			addLanguageKey(add, byLang[key])
+		}
+	}
+}
+
+func languageRoutingKeys(lang string) []string {
+	keys := language.ExpandLanguage(lang)
+	if len(keys) == 0 {
+		return []string{lang}
+	}
+	return keys
+}
+
+func addLanguageKey(add func(TargetFile), files []TargetFile) {
+	addMatchingFiles(add, files, func(f TargetFile) bool {
+		return !f.IsManifest
+	})
+}
+
+func addPatternFiles(add func(TargetFile), patterns []string, files []TargetFile) {
+	if len(patterns) == 0 {
+		return
+	}
+	addMatchingFiles(add, files, func(f TargetFile) bool {
+		return planning.MatchAnyFilePattern(patterns, f.Path)
+	})
+}
+
+func addAmbiguousFamilyFiles(add func(TargetFile), languages []string, files []TargetFile) {
+	addMatchingFiles(add, files, func(f TargetFile) bool {
+		return f.Status == language.Ambiguous && f.AmbiguousFamily != "" &&
+			language.DeclaresFamily(languages, f.AmbiguousFamily)
+	})
+}
+
+func addEmbeddedIfDeclared(meta planning.AnalyzerMetadata, addEmbedded func()) {
+	if meta.SupportsEmbedded() {
+		addEmbedded()
+	}
+}
+
+func addMatchingFiles(add func(TargetFile), files []TargetFile, keep func(TargetFile) bool) {
+	for _, f := range files {
+		if keep(f) {
+			add(f)
+		}
+	}
 }
 
 // targetLanguageKeys returns every key a primary file is indexed under: its
@@ -423,16 +443,4 @@ func dedupeFindings(findings []review.Finding) []review.Finding {
 		out = append(out, f)
 	}
 	return out
-}
-
-func matchesAnyRoot(filePath string, roots []string) bool {
-	for _, r := range roots {
-		if r == "." || r == "" {
-			return true
-		}
-		if filePath == r || strings.HasPrefix(filePath, r+"/") {
-			return true
-		}
-	}
-	return false
 }

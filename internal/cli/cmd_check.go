@@ -385,24 +385,27 @@ func runMultiLangCheckCommand(args []string) error {
 func unresolvedAmbiguousFiles(plan planning.ExecutionPlan) []string {
 	var uncovered []string
 	for _, f := range plan.AmbiguousFiles {
-		covered := false
-		if f.Family != "" && plan.AllowsAmbiguousFamily() {
-			for _, selected := range plan.Selected {
-				// Embedded-only analyzers never receive a whole ambiguous file.
-				if !selected.Analyzer.CanReceiveWholeFiles() {
-					continue
-				}
-				if language.DeclaresFamily(selected.Analyzer.Languages, f.Family) {
-					covered = true
-					break
-				}
-			}
-		}
-		if !covered {
+		if !ambiguousFileCovered(f, plan) {
 			uncovered = append(uncovered, f.Path)
 		}
 	}
 	return uncovered
+}
+
+// ambiguousFileCovered reports whether a selected whole-file analyzer fully
+// covers an ambiguous file under the plan's explicit family policy.
+func ambiguousFileCovered(file planning.AmbiguousFile, plan planning.ExecutionPlan) bool {
+	if file.Family == "" || !plan.AllowsAmbiguousFamily() {
+		return false
+	}
+	for _, selected := range plan.Selected {
+		// Embedded-only analyzers never receive a whole ambiguous file.
+		receivesWholeFiles := selected.Analyzer.CanReceiveWholeFiles()
+		if receivesWholeFiles && language.DeclaresFamily(selected.Analyzer.Languages, file.Family) {
+			return true
+		}
+	}
+	return false
 }
 
 // printAmbiguousFiles keeps unresolved classifications visible in human output.

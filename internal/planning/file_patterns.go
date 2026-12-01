@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -25,8 +26,13 @@ func NormalizeFilePatterns(patterns []string) []string {
 		seen[pattern] = true
 		out = append(out, pattern)
 	}
-	sort.Strings(out)
-	return out
+	return sortedFilePatterns(out)
+}
+
+// sortedFilePatterns sorts normalized patterns in place.
+func sortedFilePatterns(patterns []string) []string {
+	sort.Strings(patterns)
+	return patterns
 }
 
 // ValidateFilePatterns rejects patterns that cannot be resolved relative to a
@@ -107,12 +113,18 @@ func MatchFilePattern(pattern, filePath string) bool {
 
 // MatchAnyFilePattern reports whether any pattern matches filePath.
 func MatchAnyFilePattern(patterns []string, filePath string) bool {
-	for _, pattern := range patterns {
-		if MatchFilePattern(pattern, filePath) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(patterns, func(pattern string) bool {
+		return MatchFilePattern(pattern, filePath)
+	})
+}
+
+// PathWithinRoots reports whether filePath is at or below any root. The
+// repository root ("." or "") contains every path.
+func PathWithinRoots(filePath string, roots []string) bool {
+	return slices.ContainsFunc(roots, func(root string) bool {
+		return root == "." || root == "" ||
+			filePath == root || strings.HasPrefix(filePath, root+"/")
+	})
 }
 
 func matchFileSegments(pattern, filePath []string) bool {

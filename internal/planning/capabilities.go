@@ -2,6 +2,7 @@ package planning
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -36,10 +37,10 @@ const (
 // never rely on an analyzer's display name. FilePatterns are repository-
 // relative globs for files that do not carry one of the declared languages
 // (for example AndroidManifest.xml or Dockerfiles). FilePatterns require file
-// scope; an embedded-only analyzer cannot declare them. Scopes declares which
-// inputs execution may route to the analyzer; an empty scope list preserves
+// scope. An embedded-only analyzer cannot declare them. Scopes declares which
+// inputs execution may route to the analyzer. An empty scope list preserves
 // the historical file-only default. Capabilities lists what the analyzer
-// provides; Requires lists the execution support it needs before it can run.
+// provides. Requires lists the execution support it needs before it can run.
 // An unknown or unavailable requirement is reported as an explicit planner
 // skip.
 type AnalyzerMetadata struct {
@@ -59,30 +60,24 @@ type AnalyzerMetadata struct {
 	Description  string   `json:"description"`
 }
 
+// hasScope reports whether the analyzer declares one canonical scope.
+func (m AnalyzerMetadata) hasScope(scope string) bool {
+	return slices.ContainsFunc(m.Scopes, func(declared string) bool {
+		return strings.EqualFold(declared, scope)
+	})
+}
+
 // SupportsEmbedded reports whether the analyzer explicitly declares embedded
 // region scope.
 func (m AnalyzerMetadata) SupportsEmbedded() bool {
-	for _, scope := range m.Scopes {
-		if strings.EqualFold(scope, ScopeEmbedded) {
-			return true
-		}
-	}
-	return false
+	return m.hasScope(ScopeEmbedded)
 }
 
 // HasFileScope reports whether the analyzer explicitly accepts whole host
 // files. An empty scope list preserves the historical file-only default; an
 // analyzer that declares only embedded scope receives no whole host files.
 func (m AnalyzerMetadata) HasFileScope() bool {
-	if len(m.Scopes) == 0 {
-		return true
-	}
-	for _, scope := range m.Scopes {
-		if strings.EqualFold(scope, ScopeFile) {
-			return true
-		}
-	}
-	return false
+	return len(m.Scopes) == 0 || m.hasScope(ScopeFile)
 }
 
 // CanReceiveWholeFiles reports whether planning and execution may route whole
@@ -95,12 +90,7 @@ func (m AnalyzerMetadata) CanReceiveWholeFiles() bool {
 // IsRepositoryWide reports whether the analyzer explicitly consumes the whole
 // repository instead of a language- or pattern-selected subset.
 func (m AnalyzerMetadata) IsRepositoryWide() bool {
-	for _, scope := range m.Scopes {
-		if strings.EqualFold(scope, ScopeRepository) {
-			return true
-		}
-	}
-	return false
+	return m.hasScope(ScopeRepository)
 }
 
 // NormalizeAnalyzerMetadata canonicalizes IDs, scopes, capabilities, profiles,
@@ -158,7 +148,10 @@ func ValidateAnalyzerMetadata(metas []AnalyzerMetadata) error {
 			continue
 		}
 		if previous, duplicate := ids[meta.ID]; duplicate {
-			problems = append(problems, fmt.Sprintf("analyzer ID %q is registered by both %q and %q", meta.ID, previous, meta.Name))
+			problems = append(problems, fmt.Sprintf(
+				"analyzer ID %q is registered by both %q and %q",
+				meta.ID, previous, meta.Name,
+			))
 		} else {
 			ids[meta.ID] = meta.Name
 		}
@@ -230,24 +223,186 @@ func MustDefaultAnalyzer(id string) AnalyzerMetadata {
 // DefaultAnalyzers returns the built-in analyzer catalog.
 func DefaultAnalyzers() []AnalyzerMetadata {
 	return []AnalyzerMetadata{
-		{ID: "lang-go", Name: "Go language analysis", Kind: KindLanguage, Languages: []string{"go"}, Capabilities: []string{"ast", "static", "semantic", "repair"}, Requires: []string{"ast"}, Scopes: []string{ScopeFile}, Description: "Go AST, correctness, security, and slop analysis"},
-		{ID: "lang-python", Name: "Python language analysis", Kind: KindLanguage, Languages: []string{"python"}, Capabilities: []string{"ast", "static", "repair"}, Requires: []string{"ast"}, Scopes: []string{ScopeFile}, Description: "Python AST, security, and slop analysis"},
-		{ID: "lang-js", Name: "JavaScript language analysis", Kind: KindLanguage, Languages: []string{"javascript"}, Capabilities: []string{"ast", "static"}, Requires: []string{"ast"}, Scopes: []string{ScopeFile, ScopeEmbedded}, Description: "JavaScript security, bug, and slop analysis"},
-		{ID: "lang-ts", Name: "TypeScript language analysis", Kind: KindLanguage, Languages: []string{"typescript"}, Capabilities: []string{"ast", "static"}, Requires: []string{"ast"}, Scopes: []string{ScopeFile}, Description: "TypeScript security, bug, and slop analysis"},
-		{ID: "lang-dart", Name: "Dart language analysis", Kind: KindLanguage, Languages: []string{"dart"}, Capabilities: []string{"static"}, Requires: []string{"static"}, Scopes: []string{ScopeFile}, Description: "Dart static and pattern analysis"},
-		{ID: "lang-rust", Name: "Rust language analysis", Kind: KindLanguage, Languages: []string{"rust"}, Capabilities: []string{"static"}, Requires: []string{"static"}, Scopes: []string{ScopeFile}, Description: "Rust safety, FFI, and async lock analysis"},
-		{ID: "lang-java", Name: "Java language analysis", Kind: KindLanguage, Languages: []string{"java", "kotlin"}, Capabilities: []string{"static"}, Requires: []string{"static"}, Scopes: []string{ScopeFile}, Description: "Java and Kotlin security and concurrency analysis"},
-		{ID: "lang-cpp", Name: "C/C++ language analysis", Kind: KindLanguage, Languages: []string{"c", "cpp"}, Capabilities: []string{"static"}, Requires: []string{"static"}, Scopes: []string{ScopeFile}, Description: "C/C++ buffer, exec, and header analysis"},
-		{ID: "lang-shell", Name: "Shell language analysis", Kind: KindLanguage, Languages: []string{"shell"}, Capabilities: []string{"static"}, Requires: []string{"static"}, Scopes: []string{ScopeFile, ScopeEmbedded}, Description: "Shell script safety and injection analysis"},
-		{ID: "fw-flutter", Name: "Flutter analysis", Kind: KindFramework, Frameworks: []string{"Flutter"}, Languages: []string{"dart"}, Capabilities: []string{"framework"}, Scopes: []string{ScopeFile}, Description: "Flutter widget, accessibility, and lifecycle rules"},
-		{ID: "fw-react", Name: "React analysis", Kind: KindFramework, Frameworks: []string{"React"}, Languages: []string{"javascript", "typescript"}, Capabilities: []string{"framework"}, Scopes: []string{ScopeFile}, Description: "React hook and XSS sink rules"},
-		{ID: "fw-android", Name: "Android analysis", Kind: KindFramework, Frameworks: []string{"Android"}, Capabilities: []string{"framework"}, Scopes: []string{ScopeFile}, FilePatterns: []string{"AndroidManifest.xml", "androidmanifest.xml"}, Description: "Android manifest security checks"},
-		{ID: "infra-docker", Name: "Docker analysis", Kind: KindInfrastructure, Frameworks: []string{"Docker"}, Capabilities: []string{"infrastructure"}, Scopes: []string{ScopeFile}, FilePatterns: []string{"Dockerfile", "Dockerfile.*"}, Description: "Dockerfile security checks"},
-		{ID: "infra-gha", Name: "GitHub Actions analysis", Kind: KindInfrastructure, Frameworks: []string{"GitHub Actions"}, Capabilities: []string{"infrastructure"}, Scopes: []string{ScopeFile}, FilePatterns: []string{".github/workflows/**/*.yml", ".github/workflows/**/*.yaml"}, Description: "Workflow pinning, permissions, and script injection checks"},
-		{ID: "infra-terraform", Name: "Terraform analysis", Kind: KindInfrastructure, Frameworks: []string{"Terraform"}, Capabilities: []string{"infrastructure"}, Scopes: []string{ScopeFile}, FilePatterns: []string{"*.tf", "*.tfvars"}, Description: "Terraform CIDR and IaC misconfiguration checks"},
-		{ID: "cross-security", Name: "Cross-language security", Kind: KindCrossLanguage, Profiles: []string{"fast", "security", "full"}, Capabilities: []string{"secrets", "injection"}, Scopes: []string{ScopeRepository}, Description: "Secrets, credentials, and cross-language security patterns"},
-		{ID: "cross-deps", Name: "Dependency analysis", Kind: KindCrossLanguage, Profiles: []string{"full", "security"}, Capabilities: []string{"dependencies"}, Requires: []string{"dependencies"}, Scopes: []string{ScopeRepository}, Description: "Manifest pinning, licenses, and vulnerability checks"},
-		{ID: "semantic-go", Name: "Go semantic analysis", Kind: KindSemantic, Languages: []string{"go"}, Profiles: []string{"full", "security"}, Capabilities: []string{"flow", "concurrency", "typestate"}, Requires: []string{"flow", "concurrency", "typestate"}, Scopes: []string{ScopeFile}, Description: "Whole-program Go SSA flow, concurrency, and typestate engines"},
+		{
+			ID:           "lang-go",
+			Name:         "Go language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"go"},
+			Capabilities: []string{"ast", "static", "semantic", "repair"},
+			Requires:     []string{"ast"},
+			Scopes:       []string{ScopeFile},
+			Description:  "Go AST, correctness, security, and slop analysis",
+		},
+		{
+			ID:           "lang-python",
+			Name:         "Python language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"python"},
+			Capabilities: []string{"ast", "static", "repair"},
+			Requires:     []string{"ast"},
+			Scopes:       []string{ScopeFile},
+			Description:  "Python AST, security, and slop analysis",
+		},
+		{
+			ID:           "lang-js",
+			Name:         "JavaScript language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"javascript"},
+			Capabilities: []string{"ast", "static"},
+			Requires:     []string{"ast"},
+			Scopes:       []string{ScopeFile, ScopeEmbedded},
+			Description:  "JavaScript security, bug, and slop analysis",
+		},
+		{
+			ID:           "lang-ts",
+			Name:         "TypeScript language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"typescript"},
+			Capabilities: []string{"ast", "static"},
+			Requires:     []string{"ast"},
+			Scopes:       []string{ScopeFile},
+			Description:  "TypeScript security, bug, and slop analysis",
+		},
+		{
+			ID:           "lang-dart",
+			Name:         "Dart language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"dart"},
+			Capabilities: []string{"static"},
+			Requires:     []string{"static"},
+			Scopes:       []string{ScopeFile},
+			Description:  "Dart static and pattern analysis",
+		},
+		{
+			ID:           "lang-rust",
+			Name:         "Rust language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"rust"},
+			Capabilities: []string{"static"},
+			Requires:     []string{"static"},
+			Scopes:       []string{ScopeFile},
+			Description:  "Rust safety, FFI, and async lock analysis",
+		},
+		{
+			ID:           "lang-java",
+			Name:         "Java language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"java", "kotlin"},
+			Capabilities: []string{"static"},
+			Requires:     []string{"static"},
+			Scopes:       []string{ScopeFile},
+			Description:  "Java and Kotlin security and concurrency analysis",
+		},
+		{
+			ID:           "lang-cpp",
+			Name:         "C/C++ language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"c", "cpp"},
+			Capabilities: []string{"static"},
+			Requires:     []string{"static"},
+			Scopes:       []string{ScopeFile},
+			Description:  "C/C++ buffer, exec, and header analysis",
+		},
+		{
+			ID:           "lang-shell",
+			Name:         "Shell language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"shell"},
+			Capabilities: []string{"static"},
+			Requires:     []string{"static"},
+			Scopes:       []string{ScopeFile, ScopeEmbedded},
+			Description:  "Shell script safety and injection analysis",
+		},
+		{
+			ID:           "fw-flutter",
+			Name:         "Flutter analysis",
+			Kind:         KindFramework,
+			Frameworks:   []string{"Flutter"},
+			Languages:    []string{"dart"},
+			Capabilities: []string{"framework"},
+			Scopes:       []string{ScopeFile},
+			Description:  "Flutter widget, accessibility, and lifecycle rules",
+		},
+		{
+			ID:           "fw-react",
+			Name:         "React analysis",
+			Kind:         KindFramework,
+			Frameworks:   []string{"React"},
+			Languages:    []string{"javascript", "typescript"},
+			Capabilities: []string{"framework"},
+			Scopes:       []string{ScopeFile},
+			Description:  "React hook and XSS sink rules",
+		},
+		{
+			ID:           "fw-android",
+			Name:         "Android analysis",
+			Kind:         KindFramework,
+			Frameworks:   []string{"Android"},
+			Capabilities: []string{"framework"},
+			Scopes:       []string{ScopeFile},
+			FilePatterns: []string{"AndroidManifest.xml", "androidmanifest.xml"},
+			Description:  "Android manifest security checks",
+		},
+		{
+			ID:           "infra-docker",
+			Name:         "Docker analysis",
+			Kind:         KindInfrastructure,
+			Frameworks:   []string{"Docker"},
+			Capabilities: []string{"infrastructure"},
+			Scopes:       []string{ScopeFile},
+			FilePatterns: []string{"Dockerfile", "Dockerfile.*"},
+			Description:  "Dockerfile security checks",
+		},
+		{
+			ID:           "infra-gha",
+			Name:         "GitHub Actions analysis",
+			Kind:         KindInfrastructure,
+			Frameworks:   []string{"GitHub Actions"},
+			Capabilities: []string{"infrastructure"},
+			Scopes:       []string{ScopeFile},
+			FilePatterns: []string{".github/workflows/**/*.yml", ".github/workflows/**/*.yaml"},
+			Description:  "Workflow pinning, permissions, and script injection checks",
+		},
+		{
+			ID:           "infra-terraform",
+			Name:         "Terraform analysis",
+			Kind:         KindInfrastructure,
+			Frameworks:   []string{"Terraform"},
+			Capabilities: []string{"infrastructure"},
+			Scopes:       []string{ScopeFile},
+			FilePatterns: []string{"*.tf", "*.tfvars"},
+			Description:  "Terraform CIDR and IaC misconfiguration checks",
+		},
+		{
+			ID:           "cross-security",
+			Name:         "Cross-language security",
+			Kind:         KindCrossLanguage,
+			Profiles:     []string{"fast", "security", "full"},
+			Capabilities: []string{"secrets", "injection"},
+			Scopes:       []string{ScopeRepository},
+			Description:  "Secrets, credentials, and cross-language security patterns",
+		},
+		{
+			ID:           "cross-deps",
+			Name:         "Dependency analysis",
+			Kind:         KindCrossLanguage,
+			Profiles:     []string{"full", "security"},
+			Capabilities: []string{"dependencies"},
+			Requires:     []string{"dependencies"},
+			Scopes:       []string{ScopeRepository},
+			Description:  "Manifest pinning, licenses, and vulnerability checks",
+		},
+		{
+			ID:           "semantic-go",
+			Name:         "Go semantic analysis",
+			Kind:         KindSemantic,
+			Languages:    []string{"go"},
+			Profiles:     []string{"full", "security"},
+			Capabilities: []string{"flow", "concurrency", "typestate"},
+			Requires:     []string{"flow", "concurrency", "typestate"},
+			Scopes:       []string{ScopeFile},
+			Description:  "Whole-program Go SSA flow, concurrency, and typestate engines",
+		},
 	}
 }
 
@@ -265,7 +420,7 @@ func normalizeStringSet(values []string, normalize func(string) string) []string
 		seen[value] = true
 		out = append(out, value)
 	}
-	sort.Strings(out)
+	slices.Sort(out)
 	return out
 }
 
