@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/jakej985-rgb/m3tal-review/internal/pathspec"
 )
 
 // HeaderReadBytes is the number of leading bytes inspected for content
@@ -70,6 +72,9 @@ var knownManifests = map[string]bool{
 
 // Scan walks root deterministically and returns a RepositoryInventory.
 func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
+	if err := pathspec.ValidatePatterns(opts.Exclude, "exclude patterns"); err != nil {
+		return RepositoryInventory{}, err
+	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return RepositoryInventory{}, err
@@ -170,7 +175,7 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 			exclWhy = "generated file"
 		}
 		for _, pat := range opts.Exclude {
-			if ok, _ := filepath.Match(pat, slashRel); ok {
+			if pathspec.Match(pat, slashRel) {
 				excluded = true
 				exclWhy = "excluded by pattern"
 				break

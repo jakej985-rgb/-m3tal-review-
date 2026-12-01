@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/jakej985-rgb/m3tal-review/internal/pathspec"
 )
 
 // Family identifiers group languages whose analyzers may claim the whole
@@ -619,17 +621,22 @@ func MatchesLanguage(declared []string, detected string) bool {
 	return false
 }
 
-// ValidateOverride checks that an override target resolves to a registered
-// language.
+// ValidateOverride checks that an override pattern is repository-relative and
+// that its target resolves to a registered language.
 func ValidateOverride(pattern, target string) error {
+	if err := pathspec.Validate(pattern); err != nil {
+		return fmt.Errorf("override pattern %q is invalid: %w", pattern, err)
+	}
 	if _, ok := CanonicalID(target); ok {
 		return nil
 	}
 	return fmt.Errorf("override %q targets unregistered language %q: use a canonical ID or alias such as \"go\", \"cpp\", or \"javascript\"", pattern, target)
 }
 
-// ValidateOverrides checks every override target. All unknown targets are
-// reported in one actionable error, sorted for deterministic output.
+// ValidateOverrides checks every override pattern and target. Invalid,
+// ambiguous, or unknown entries are reported in one actionable error, sorted
+// for deterministic output. Two patterns that normalize to the same path are
+// a conflict, not an accidental duplicate.
 func ValidateOverrides(overrides map[string]string) error {
 	if len(overrides) == 0 {
 		return nil
@@ -640,10 +647,18 @@ func ValidateOverrides(overrides map[string]string) error {
 	}
 	sort.Strings(patterns)
 	var problems []string
+	seen := make(map[string]string, len(patterns))
 	for _, pat := range patterns {
 		if err := ValidateOverride(pat, overrides[pat]); err != nil {
 			problems = append(problems, err.Error())
+			continue
 		}
+		normalized := pathspec.Normalize(pat)
+		if previous, ok := seen[normalized]; ok {
+			problems = append(problems, fmt.Sprintf("override patterns %q and %q normalize to the same path %q", previous, pat, normalized))
+			continue
+		}
+		seen[normalized] = pat
 	}
 	if len(problems) == 0 {
 		return nil

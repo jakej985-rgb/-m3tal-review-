@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jakej985-rgb/m3tal-review/internal/pathspec"
 	"github.com/jakej985-rgb/m3tal-review/internal/repository/scanner"
 )
 
@@ -182,7 +183,16 @@ func classifyFile(f scanner.FileEntry, inv scanner.RepositoryInventory, cfg Dete
 	contentUsable := !f.Binary && utf8.ValidString(f.Header)
 
 	// 1. Explicit configuration override (Highest priority)
-	if pat, target, ok := matchOverride(cfg.Overrides, f); ok {
+	pat, target, conflicts, ok := matchOverride(cfg.Overrides, f)
+	if len(conflicts) > 0 {
+		return FileDetection{
+			Path:       f.Path,
+			Status:     Ambiguous,
+			Confidence: 0.5,
+			Evidence:   []string{"conflicting equal-precedence overrides: " + strings.Join(conflicts, ", ")},
+		}
+	}
+	if ok {
 		def, registered := Lookup(target)
 		if !registered {
 			return FileDetection{
@@ -410,61 +420,139 @@ func classifyFile(f scanner.FileEntry, inv scanner.RepositoryInventory, cfg Dete
 	}
 }
 
-// matchOverride resolves the winning override for a file. Patterns are applied
-// in a deterministic order (longest pattern first, then lexicographic) instead
-// of Go's randomized map iteration order.
-func matchOverride(overrides map[string]string, f scanner.FileEntry) (pattern, target string, ok bool) {
+// matchOverride resolves the winning override for a file. Precedence is
+// explicit: exact path > exact basename > exact extension > most-specific
+// glob > lexicographic tie-break. Two matches at the same precedence are
+// returned as conflicts instead of being resolved by map order.
+func matchOverride(overrides map[string]string, f scanner.FileEntry) (pattern, target string, conflicts []string, ok bool) {
 	return matchOverridePath(overrides, f.Path, f.Ext)
 }
 
 // matchOverridePath resolves the winning override for a slash-normalized path.
 // It preserves the legacy review formats: an extension (.go), an exact path
 // (scripts/run), a basename (legacy.h), a basename glob (*.custom), or a path
-// glob with ** recursion (internal/**/*.stub). Patterns are applied in a
-// deterministic order (longest first, then lexicographic) instead of Go's
-// randomized map iteration order.
-func matchOverridePath(overrides map[string]string, normPath, ext string) (pattern, target string, ok bool) {
+// glob with ** recursion (internal/**/*.stub). Unsafe patterns are ignored;
+// Detect reports them as warnings through ValidateOverrides.
+func matchOverridePath(overrides map[string]string, normPath, ext string) (pattern, target string, conflicts []string, ok bool) {
 	if len(overrides) == 0 {
-		return "", "", false
+		return "", "", nil, false
 	}
-	// Exact path and basename matches always win over globs, matching the
-	// legacy review-checker precedence.
-	if target, found := overrides[normPath]; found {
-		return normPath, target, true
-	}
+	normPath = pathspec.Normalize(normPath)
 	base := path.Base(normPath)
-	if target, found := overrides[base]; found {
-		return base, target, true
+
+	type candidate struct {
+		raw    string
+		norm   string
+		target string
+		score  globScore
+	}
+	var exactPath, exactBase, exactExt, globs []candidate
+	for raw, target := range overrides {
+		norm := pathspec.Normalize(raw)
+		if pathspec.Validate(norm) != nil {
+			continue
+		}
+		c := candidate{raw: raw, norm: norm, target: target}
+		switch {
+		case norm == normPath:
+			exactPath = append(exactPath, c)
+		case norm == base:
+			exactBase = append(exactBase, c)
+		case !strings.ContainsAny(norm, "*?[") && strings.EqualFold(norm, ext):
+			exactExt = append(exactExt, c)
+		case strings.ContainsAny(norm, "*?["):
+			globs = append(globs, c)
+		}
+	}
+	pick := func(matches []candidate) (string, string, []string, bool) {
+		sort.Slice(matches, func(i, j int) bool { return matches[i].raw < matches[j].raw })
+		if len(matches) == 1 {
+			return matches[0].raw, matches[0].target, nil, true
+		}
+		conflicts := make([]string, len(matches))
+		for i, match := range matches {
+			conflicts[i] = match.raw
+		}
+		return "", "", conflicts, false
+	}
+	if len(exactPath) > 0 {
+		return pick(exactPath)
+	}
+	if len(exactBase) > 0 {
+		return pick(exactBase)
+	}
+	if len(exactExt) > 0 {
+		return pick(exactExt)
 	}
 
-	patterns := make([]string, 0, len(overrides))
-	for pat := range overrides {
-		patterns = append(patterns, pat)
-	}
-	sort.Slice(patterns, func(i, j int) bool {
-		if len(patterns[i]) != len(patterns[j]) {
-			return len(patterns[i]) > len(patterns[j])
-		}
-		return patterns[i] < patterns[j]
-	})
-	for _, pat := range patterns {
-		if strings.EqualFold(pat, ext) {
-			return pat, overrides[pat], true
-		}
-		if !strings.ContainsAny(pat, "*?[") {
-			continue
-		}
-		if !strings.Contains(pat, "/") {
-			if matched, _ := path.Match(pat, base); matched {
-				return pat, overrides[pat], true
+	var matches []candidate
+	for _, c := range globs {
+		if strings.Contains(c.norm, "/") {
+			if !matchOverrideGlob(c.norm, normPath) {
+				continue
 			}
+		} else if matched, _ := path.Match(c.norm, base); !matched {
 			continue
 		}
-		if matchOverrideGlob(pat, normPath) {
-			return pat, overrides[pat], true
+		c.score = scoreGlob(c.norm)
+		matches = append(matches, c)
+	}
+	if len(matches) == 0 {
+		return "", "", nil, false
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		return betterGlob(matches[i].score, matches[j].score, matches[i].raw, matches[j].raw)
+	})
+	top := matches[0]
+	var tied []string
+	for _, match := range matches {
+		if match.score == top.score {
+			tied = append(tied, match.raw)
 		}
 	}
-	return "", "", false
+	if len(tied) > 1 {
+		sort.Strings(tied)
+		return "", "", tied, false
+	}
+	return top.raw, top.target, nil, true
+}
+
+type globScore struct {
+	segments  int
+	literals  int
+	wildcards int
+}
+
+func scoreGlob(pattern string) globScore {
+	var score globScore
+	for _, segment := range strings.Split(pattern, "/") {
+		score.segments++
+		for _, r := range segment {
+			switch r {
+			case '*', '?', '[':
+				score.wildcards++
+			default:
+				score.literals++
+			}
+		}
+	}
+	return score
+}
+
+func betterGlob(a, b globScore, aPattern, bPattern string) bool {
+	if a.segments != b.segments {
+		return a.segments > b.segments
+	}
+	if a.literals != b.literals {
+		return a.literals > b.literals
+	}
+	if a.wildcards != b.wildcards {
+		return a.wildcards < b.wildcards
+	}
+	if len(aPattern) != len(bPattern) {
+		return len(aPattern) > len(bPattern)
+	}
+	return aPattern < bPattern
 }
 
 func matchOverrideGlob(pattern, file string) bool {
