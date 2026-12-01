@@ -84,14 +84,20 @@ Reviewed repositories are treated as hostile:
 - All file reads go through path-safety checks (`filepath.IsLocal`); symlinks
   in policy/ignore/baseline/report paths are rejected.
 - Diff size is capped (`--max-diff-size`, default 64 MiB); audit walks are
-  bounded by `--max-files`/`--max-bytes`.
+  bounded by `--max-files`/`--max-bytes`, and repository inventory scans are
+  bounded by files, total bytes, per-file bytes, depth, and a deadline.
+  Truncation records an explicit skip reason and can never produce a clean pass.
+- Manifest parsing is size- and complexity-bounded; malformed or over-budget
+  manifests become degraded diagnostics. XML parsing uses `encoding/xml` and
+  does not resolve external entities; YAML aliases and nesting are capped.
 - Policy, ignore, and baseline files are size-capped JSON/glob inputs; invalid
   entries produce `review-policy-config-error` findings rather than aborts.
 - Each rule runs under panic recovery and a per-rule timeout
   (`M3TAL_RULE_TIMEOUT`, default 2m); a crashing rule yields a confidence
   finding instead of terminating the review.
-- Subprocess calls disable fsmonitor and cap output; no shell interpolation of
-  repo-controlled data.
+- Subprocess calls disable fsmonitor, use fixed argument arrays without a shell,
+  sanitize the environment, cap stdout/stderr, and terminate the full process tree
+  on timeout/cancel (Unix process group or Windows Job Object).
 
 ## Residual risks
 

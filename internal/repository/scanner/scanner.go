@@ -2,11 +2,13 @@ package scanner
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/pathspec"
 )
@@ -28,17 +30,33 @@ type FileEntry struct {
 	Header    string
 }
 
+// SkipReason records a file or directory that was not scanned because a
+// budget was exhausted. A non-empty list means the inventory is incomplete.
+type SkipReason struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 // RepositoryInventory is the deterministic output of scanning a repository root.
 type RepositoryInventory struct {
 	Root      string
 	Files     []FileEntry
 	Manifests map[string][]string // manifest filename -> relative paths
+	// Truncated is true when a scan budget or deadline stopped the walk or
+	// omitted a file. Callers must treat truncated inventories as incomplete.
+	Truncated bool         `json:"truncated,omitempty"`
+	Skipped   []SkipReason `json:"skipped,omitempty"`
 }
 
-// ScanOptions configures repository scanning.
+// ScanOptions configures repository scanning. Zero values leave a limit
+// unlimited; callers that require bounded analysis should set every field.
 type ScanOptions struct {
-	MaxFiles int
-	Exclude  []string
+	MaxFiles     int
+	MaxBytes     int64
+	MaxFileBytes int64
+	MaxDepth     int
+	Deadline     time.Time
+	Exclude      []string
 }
 
 var defaultSkipDirs = map[string]bool{
@@ -72,9 +90,10 @@ var knownManifests = map[string]bool{
 
 // Scan walks root deterministically and returns a RepositoryInventory.
 func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
-	if err := pathspec.ValidatePatterns(opts.Exclude, "exclude patterns"); err != nil {
-		return RepositoryInventory{}, err
+	if err := pathspec.ValidatePatterns(opts.Exclude, "exclude"); err != nil {
+		return RepositoryInventory{}, fmt.Errorf("invalid exclude pattern: %w", err)
 	}
+
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return RepositoryInventory{}, err
@@ -90,9 +109,20 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 	}
 	inv.Root = resolvedRoot
 
+	fileCount := 0
+	totalBytes := int64(0)
+	skip := func(path, reason string) {
+		inv.Truncated = true
+		inv.Skipped = append(inv.Skipped, SkipReason{Path: path, Reason: reason})
+	}
+
 	err = filepath.WalkDir(resolvedRoot, func(p string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if !opts.Deadline.IsZero() && time.Now().After(opts.Deadline) {
+			skip(".", "scan deadline exceeded")
+			return filepath.SkipAll
 		}
 		rel, err := filepath.Rel(resolvedRoot, p)
 		if err != nil {
@@ -104,6 +134,10 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 		slashRel := filepath.ToSlash(rel)
 
 		if d.IsDir() {
+			if opts.MaxDepth > 0 && pathDepth(slashRel) > opts.MaxDepth {
+				skip(slashRel, fmt.Sprintf("max depth %d exceeded", opts.MaxDepth))
+				return filepath.SkipDir
+			}
 			if defaultSkipDirs[d.Name()] {
 				inv.Files = append(inv.Files, FileEntry{
 					Path:     slashRel,
@@ -116,13 +150,20 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 			return nil
 		}
 
-		if opts.MaxFiles > 0 && len(inv.Files) >= opts.MaxFiles {
+		if opts.MaxDepth > 0 && pathDepth(slashRel) > opts.MaxDepth {
+			skip(slashRel, fmt.Sprintf("max depth %d exceeded", opts.MaxDepth))
 			return nil
+		}
+		if opts.MaxFiles > 0 && fileCount >= opts.MaxFiles {
+			skip(slashRel, fmt.Sprintf("max files %d reached", opts.MaxFiles))
+			return filepath.SkipAll
 		}
 
 		base := d.Name()
 		ext := strings.ToLower(filepath.Ext(base))
+		headerPath := p
 
+		var size int64
 		if d.Type()&os.ModeSymlink != 0 {
 			target, evalErr := filepath.EvalSymlinks(p)
 			if evalErr != nil || !isWithinRoot(target, resolvedRoot) {
@@ -133,8 +174,10 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 					Excluded: true,
 					ExclWhy:  "symlink outside repository root",
 				})
+				fileCount++
 				return nil
 			}
+			headerPath = target
 			st, stErr := os.Stat(target)
 			if stErr != nil || !st.Mode().IsRegular() {
 				inv.Files = append(inv.Files, FileEntry{
@@ -144,8 +187,10 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 					Excluded: true,
 					ExclWhy:  "non-regular symlink target",
 				})
+				fileCount++
 				return nil
 			}
+			size = st.Size()
 		} else if !d.Type().IsRegular() {
 			inv.Files = append(inv.Files, FileEntry{
 				Path:     slashRel,
@@ -154,20 +199,33 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 				Excluded: true,
 				ExclWhy:  "non-regular file",
 			})
+			fileCount++
 			return nil
-		}
-
-		info, err := d.Info()
-		var size int64
-		if err == nil {
+		} else if info, infoErr := d.Info(); infoErr == nil {
 			size = info.Size()
 		}
 
-		if knownManifests[base] || ext == ".csproj" || ext == ".sln" {
-			inv.Manifests[base] = append(inv.Manifests[base], slashRel)
+		if opts.MaxFileBytes > 0 && size > opts.MaxFileBytes {
+			skip(slashRel, fmt.Sprintf("file exceeds %d bytes", opts.MaxFileBytes))
+			inv.Files = append(inv.Files, FileEntry{
+				Path:     slashRel,
+				Ext:      ext,
+				Base:     base,
+				Size:     size,
+				Excluded: true,
+				ExclWhy:  "file exceeds max file bytes",
+			})
+			fileCount++
+			return nil
 		}
+		if opts.MaxBytes > 0 && totalBytes+size > opts.MaxBytes {
+			skip(slashRel, fmt.Sprintf("max bytes %d reached", opts.MaxBytes))
+			return filepath.SkipAll
+		}
+		totalBytes += size
+		fileCount++
 
-		header, isBin := readHeader(p)
+		header, isBin := readHeader(headerPath)
 		generated := isGeneratedContent(base, header)
 		excluded := generated
 		exclWhy := ""
@@ -182,6 +240,9 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 			}
 		}
 
+		if !excluded && (knownManifests[base] || ext == ".csproj" || ext == ".sln") {
+			inv.Manifests[base] = append(inv.Manifests[base], slashRel)
+		}
 		inv.Files = append(inv.Files, FileEntry{
 			Path:      slashRel,
 			Ext:       ext,
@@ -202,10 +263,23 @@ func Scan(root string, opts ScanOptions) (RepositoryInventory, error) {
 	sort.Slice(inv.Files, func(i, j int) bool {
 		return inv.Files[i].Path < inv.Files[j].Path
 	})
+	sort.Slice(inv.Skipped, func(i, j int) bool {
+		if inv.Skipped[i].Path != inv.Skipped[j].Path {
+			return inv.Skipped[i].Path < inv.Skipped[j].Path
+		}
+		return inv.Skipped[i].Reason < inv.Skipped[j].Reason
+	})
 	for k := range inv.Manifests {
 		sort.Strings(inv.Manifests[k])
 	}
 	return inv, nil
+}
+
+func pathDepth(rel string) int {
+	if rel == "" || rel == "." {
+		return 0
+	}
+	return strings.Count(rel, "/")
 }
 
 func isWithinRoot(target, root string) bool {

@@ -3,7 +3,9 @@ package scanner
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestScanDiscoversManifestsAndExcludesGeneratedAndVendored(t *testing.T) {
@@ -88,6 +90,78 @@ func TestScanSupportsRecursiveExcludePatterns(t *testing.T) {
 		if f.Path == "generated/nested/api.gen.go" && (!f.Excluded || f.ExclWhy != "excluded by pattern") {
 			t.Fatalf("recursive exclude did not apply: %+v", f)
 		}
+	}
+}
+
+func TestScanReportsMaxFilesAndMaxBytesTruncation(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "a.go"), "package a\n")
+	mustWrite(t, filepath.Join(root, "b.go"), "package b\n")
+	mustWrite(t, filepath.Join(root, "c.go"), "package c\n")
+
+	inv, err := Scan(root, ScanOptions{MaxFiles: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inv.Truncated || len(inv.Skipped) == 0 || !strings.Contains(inv.Skipped[0].Reason, "max files") {
+		t.Fatalf("max files truncation was not explicit: %+v", inv)
+	}
+
+	inv, err = Scan(root, ScanOptions{MaxBytes: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inv.Truncated || len(inv.Skipped) == 0 || !strings.Contains(inv.Skipped[0].Reason, "max bytes") {
+		t.Fatalf("max bytes truncation was not explicit: %+v", inv)
+	}
+
+	inv, err = Scan(root, ScanOptions{MaxFileBytes: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawExcluded bool
+	for _, f := range inv.Files {
+		if f.Path == "a.go" && f.Excluded && f.ExclWhy == "file exceeds max file bytes" {
+			sawExcluded = true
+		}
+	}
+	if !inv.Truncated || !sawExcluded {
+		t.Fatalf("max file bytes was not reported: %+v", inv)
+	}
+}
+
+func TestScanReportsMaxDepthAndDeadline(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "a", "b", "deep.go"), "package deep\n")
+
+	inv, err := Scan(root, ScanOptions{MaxDepth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inv.Truncated || len(inv.Skipped) == 0 || !strings.Contains(inv.Skipped[0].Reason, "max depth") {
+		t.Fatalf("max depth truncation was not explicit: %+v", inv)
+	}
+
+	inv, err = Scan(root, ScanOptions{Deadline: time.Now().Add(-time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inv.Truncated || len(inv.Skipped) == 0 || !strings.Contains(inv.Skipped[0].Reason, "deadline") {
+		t.Fatalf("deadline truncation was not explicit: %+v", inv)
+	}
+}
+
+func TestScanDoesNotPublishExcludedManifests(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "package.json"), `{"dependencies":{"react":"18"}}`)
+	mustWrite(t, filepath.Join(root, "main.go"), "package main\n")
+
+	inv, err := Scan(root, ScanOptions{Exclude: []string{"package.json"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(inv.Manifests["package.json"]) != 0 {
+		t.Fatalf("excluded manifest was still published: %+v", inv.Manifests)
 	}
 }
 

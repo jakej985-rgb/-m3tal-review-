@@ -17,7 +17,7 @@ func TestArchitectureImportGuards(t *testing.T) {
 		if !strings.Contains(imp, ".") {
 			return true // stdlib
 		}
-		return imp == "github.com/jakej985-rgb/m3tal-review/protocol"
+		return imp == "github.com/jakej985-rgb/m3tal-review/protocol" || imp == "golang.org/x/sys/windows"
 	})
 }
 

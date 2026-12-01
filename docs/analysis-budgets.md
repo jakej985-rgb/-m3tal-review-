@@ -15,9 +15,17 @@
 - **Typestate Transition Limit**: Default 500 (`MaxTransitions`). Cyclic paths terminated;
   diagnostics record cutoff.
 - **Plugin Timeout**: Default 30s (`DefaultPluginTimeout`). Process group killed via
-  `SIGKILL` (`-pid`).
+  `SIGKILL` (`-pid`) on Unix or a Job Object terminated with
+  `TerminateJobObject` on Windows.
 - **Plugin Output Buffer**: Default 1 MiB (`maxPluginOutput`). Buffer capped to prevent
   unbounded memory allocation.
+- **Repository Inventory**: Default 10,000 files, 128 MiB total, 2 MiB per file,
+  64 directory levels, and a 2 minute scan deadline. Exhausting any limit records a
+  `Skipped` reason and sets `Truncated = true`; callers must report the inventory as
+  incomplete (`Passed = false`).
+- **Manifest Parsing**: Default 1 MiB per manifest, 2 second parse budget, 10,000 YAML
+  nodes, 100 YAML nesting levels, and 128 YAML aliases. Malformed or over-budget
+  manifests become diagnostics instead of clean evidence.
 
 ---
 
@@ -26,7 +34,9 @@
 When context cancellation occurs (`SIGINT`, timeout, or budget exhaustion):
 1. **Immediate Termination**: Active analyzers exit promptly at their next iteration check.
 2. **Subprocess Group Cleanup**: On Unix, `syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)`
-   terminates the entire process tree.
+   terminates the entire process tree. On Windows, the child is assigned to a Job Object;
+   timeout/cancellation calls `TerminateJobObject` so grandchildren cannot outlive the
+   analyzer.
 3. **No Hanging Work**: Worker goroutines release semaphore permits immediately.
 
 ---
