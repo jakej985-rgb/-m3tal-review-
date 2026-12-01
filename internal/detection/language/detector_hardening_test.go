@@ -1,6 +1,8 @@
 package language
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -230,8 +232,68 @@ func TestOverrideResolutionIsDeterministic(t *testing.T) {
 			t.Fatalf("override resolution is not deterministic: %q then %q", first.LanguageID, det.Files[0].LanguageID)
 		}
 	}
-	// The longest matching pattern wins regardless of map iteration order.
-	if first.LanguageID != "python" {
-		t.Fatalf("expected *.go to win over .go deterministically, got %+v", first)
+	// Exact extension precedence beats a basename glob regardless of map order.
+	if first.LanguageID != "go" {
+		t.Fatalf("expected .go to beat *.go deterministically, got %+v", first)
+	}
+}
+
+func TestEqualPrecedenceOverrideIsAmbiguous(t *testing.T) {
+	got := DetectFile("main.go", nil, map[string]string{
+		".GO": "go",
+		".go": "python",
+	})
+	if got.Status != Ambiguous {
+		t.Fatalf("expected equal-precedence overrides to be ambiguous, got %+v", got)
+	}
+	if !strings.Contains(strings.Join(got.Evidence, " "), "conflicting equal-precedence overrides") {
+		t.Fatalf("expected conflict evidence, got %v", got.Evidence)
+	}
+}
+
+func TestMostSpecificOverrideGlobWins(t *testing.T) {
+	got := DetectFile("src/main.go", nil, map[string]string{
+		"**/*.go":  "python",
+		"src/*.go": "go",
+	})
+	if got.Status != Detected || got.LanguageID != "go" {
+		t.Fatalf("expected src/*.go to beat **/*.go, got %+v", got)
+	}
+}
+
+func TestValidateOverridesRejectsUnsafePatternsAndDuplicates(t *testing.T) {
+	for _, pattern := range []string{"../secret", "/tmp/**", `C:\repo`, `\\server\share`, "src/../outside"} {
+		if err := ValidateOverrides(map[string]string{pattern: "go"}); err == nil {
+			t.Errorf("ValidateOverrides(%q) accepted an unsafe pattern", pattern)
+		}
+	}
+	if err := ValidateOverrides(map[string]string{
+		"./src/*.go": "go",
+		"src/*.go":   "python",
+	}); err == nil {
+		t.Fatal("expected normalized duplicate override patterns to be rejected")
+	}
+}
+
+func TestOverrideMatchesSymlinkPathNotResolvedTarget(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "real.go"), []byte("package real\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.go", filepath.Join(root, "link.go")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	inv, err := scanner.Scan(root, scanner.ScanOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	det := Detect(inv, DetectConfig{Overrides: map[string]string{"link.go": "python"}})
+	for _, fd := range det.Files {
+		if fd.Path == "link.go" && fd.LanguageID != "python" {
+			t.Fatalf("override did not match the symlink path: %+v", fd)
+		}
+		if fd.Path == "real.go" && fd.LanguageID == "python" {
+			t.Fatalf("override leaked onto the symlink target: %+v", fd)
+		}
 	}
 }

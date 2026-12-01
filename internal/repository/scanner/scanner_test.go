@@ -65,6 +65,32 @@ func TestScanExcludesOutsideSymlink(t *testing.T) {
 	t.Fatalf("leak.txt not found in inventory")
 }
 
+func TestScanRejectsUnsafeExcludePatterns(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "main.go"), "package main\n")
+	for _, pattern := range []string{"../outside/**", "/tmp/**", `C:\repo\**`, `\\server\share\**`} {
+		if _, err := Scan(root, ScanOptions{Exclude: []string{pattern}}); err == nil {
+			t.Errorf("Scan accepted unsafe exclude pattern %q", pattern)
+		}
+	}
+}
+
+func TestScanSupportsRecursiveExcludePatterns(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "main.go"), "package main\n")
+	mustWrite(t, filepath.Join(root, "generated", "nested", "api.gen.go"), "package generated\n")
+
+	inv, err := Scan(root, ScanOptions{Exclude: []string{"**/*.gen.go"}})
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	for _, f := range inv.Files {
+		if f.Path == "generated/nested/api.gen.go" && (!f.Excluded || f.ExclWhy != "excluded by pattern") {
+			t.Fatalf("recursive exclude did not apply: %+v", f)
+		}
+	}
+}
+
 func mustWrite(t *testing.T, p, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
