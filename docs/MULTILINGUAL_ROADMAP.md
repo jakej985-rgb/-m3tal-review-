@@ -66,6 +66,18 @@ Known manifest filenames are classified by the manifest they name, not by their 
 extension. Override targets that do not resolve to a registered language are rejected with an
 actionable warning instead of creating an ad-hoc language bucket.
 
+Embedded languages (inline HTML scripts and GitHub Actions `run:` steps) are recorded as
+regions of the host file, never as standalone files. Each region carries a registered
+language ID, 0-based byte offsets with an exclusive end, and 1-based line/column
+coordinates derived from those offsets (columns count bytes). Regions must be in bounds,
+non-overlapping, and in source order; invalid ranges are rejected. Repository summaries
+keep standalone `languages` counts separate from `embedded_languages` host-file and
+region counts, so embedded content never inflates source totals. The planner can select
+an analyzer for embedded-only content only when its metadata declares the `embedded`
+scope; routing projects just the region to the analyzer, line-aligned to the host file,
+and host/embedded findings are deduplicated by file, line, and rule. `detect` reports
+primary and embedded coverage separately.
+
 ---
 
 ## 3. Language Support Tiers & Capability Levels

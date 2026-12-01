@@ -15,14 +15,46 @@ const (
 
 // FileDetection records the language classification and supporting evidence for a single file.
 type FileDetection struct {
-	Path               string          `json:"path"`
-	Language           string          `json:"language,omitempty"`
-	LanguageID         string          `json:"language_id,omitempty"`
-	SecondaryLanguages []string        `json:"secondary_languages,omitempty"`
-	Confidence         float64         `json:"confidence"`
-	Status             DetectionStatus `json:"status"`
-	IsManifest         bool            `json:"is_manifest,omitempty"`
-	Evidence           []string        `json:"evidence,omitempty"`
+	Path               string           `json:"path"`
+	Language           string           `json:"language,omitempty"`
+	LanguageID         string           `json:"language_id,omitempty"`
+	SecondaryLanguages []string         `json:"secondary_languages,omitempty"`
+	Embedded           []EmbeddedRegion `json:"embedded,omitempty"`
+	Confidence         float64          `json:"confidence"`
+	Status             DetectionStatus  `json:"status"`
+	IsManifest         bool             `json:"is_manifest,omitempty"`
+	Evidence           []string         `json:"evidence,omitempty"`
+}
+
+// EmbeddedRegion describes a contiguous region of a host file whose content is
+// written in another language. StartByte and EndByte are byte offsets into the
+// host file; EndByte is exclusive. StartLine/StartColumn and EndLine/EndColumn
+// are 1-based coordinates derived from those byte offsets, with columns counted
+// in bytes. The region content is host-file content: detectors never synthesize
+// source text for an embedded language.
+type EmbeddedRegion struct {
+	LanguageID  string   `json:"language_id"`
+	Language    string   `json:"language,omitempty"`
+	StartByte   int      `json:"start_byte"`
+	EndByte     int      `json:"end_byte"`
+	StartLine   int      `json:"start_line"`
+	StartColumn int      `json:"start_column"`
+	EndLine     int      `json:"end_line"`
+	EndColumn   int      `json:"end_column"`
+	Evidence    []string `json:"evidence,omitempty"`
+}
+
+// EmbeddedLanguageInfo summarizes an embedded language across the repository.
+// FileCount counts host files containing at least one region of the language;
+// RegionCount counts the regions themselves. Neither value contributes to
+// LanguageInfo.FileCount, which remains the standalone source count.
+type EmbeddedLanguageInfo struct {
+	ID          string   `json:"id,omitempty"`
+	Name        string   `json:"name"`
+	FileCount   int      `json:"file_count"`
+	RegionCount int      `json:"region_count"`
+	Confidence  float64  `json:"confidence"`
+	Evidence    []string `json:"evidence,omitempty"`
 }
 
 // LanguageInfo summarizes a detected language across the repository.
@@ -48,6 +80,9 @@ type RepositoryDetection struct {
 	// Warnings carries actionable configuration diagnostics (for example an
 	// override targeting an unregistered language) without aborting detection.
 	Warnings []string `json:"warnings,omitempty"`
+	// EmbeddedLanguages summarizes secondary language coverage separately from
+	// standalone source languages, so embedded content never inflates counts.
+	EmbeddedLanguages []EmbeddedLanguageInfo `json:"embedded_languages,omitempty"`
 }
 
 // DetectConfig holds explicit user overrides for language detection.

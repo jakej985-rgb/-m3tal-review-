@@ -3,6 +3,7 @@ package analyzers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -40,12 +41,16 @@ type ExecutionReport struct {
 	Incomplete bool             `json:"incomplete"`
 }
 
-// TargetFile represents a single file handed to an analyzer.
+// TargetFile represents a single file or embedded region handed to an
+// analyzer. For a primary file, Content is the whole file and Region is nil.
+// For an embedded region, Content is the projected region text aligned to the
+// host file's line/column coordinates and Region records the source range.
 type TargetFile struct {
 	Path       string
 	Language   string
 	LanguageID string
-	Secondary  []string
+	Embedded   []language.EmbeddedRegion
+	Region     *language.EmbeddedRegion
 	Content    string
 }
 
@@ -120,9 +125,19 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 	var rep ExecutionReport
 
 	byLang := make(map[string][]TargetFile)
+	embeddedByLang := make(map[string][]TargetFile)
 	for _, f := range files {
 		for _, key := range targetLanguageKeys(f) {
 			byLang[key] = append(byLang[key], f)
+		}
+		for _, region := range f.Embedded {
+			projected, ok := projectEmbeddedTarget(f, region)
+			if !ok {
+				continue
+			}
+			for _, key := range languageKeys(projected.LanguageID, projected.Language) {
+				embeddedByLang[key] = append(embeddedByLang[key], projected)
+			}
 		}
 	}
 	fwRoots := make(map[string][]string, len(frameworks))
@@ -143,7 +158,7 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 			mu.Unlock()
 			continue
 		}
-		targetFiles := selectFilesForAnalyzer(planned.Analyzer, files, byLang, fwRoots)
+		targetFiles := selectFilesForAnalyzer(planned.Analyzer, files, byLang, embeddedByLang, fwRoots)
 		wg.Add(1)
 		go func(an Analyzer, tf []TargetFile) {
 			defer wg.Done()
@@ -192,11 +207,11 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 	sort.Slice(rep.Statuses, func(i, j int) bool {
 		return rep.Statuses[i].ID < rep.Statuses[j].ID
 	})
-	rep.Findings = review.PrioritizeFindings(review.AssignFindingIDs(rep.Findings))
+	rep.Findings = review.PrioritizeFindings(review.AssignFindingIDs(dedupeFindings(rep.Findings)))
 	return rep
 }
 
-func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, byLang map[string][]TargetFile, fwRoots map[string][]string) []TargetFile {
+func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, byLang, embeddedByLang map[string][]TargetFile, fwRoots map[string][]string) []TargetFile {
 	if len(meta.Languages) == 0 {
 		if meta.Kind == planning.KindInfrastructure {
 			return filterInfraFiles(meta.ID, all)
@@ -212,6 +227,17 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 
 	seen := make(map[string]bool)
 	var out []TargetFile
+	add := func(f TargetFile) {
+		key := targetIdentity(f)
+		if seen[key] {
+			return
+		}
+		if len(roots) > 0 && !matchesAnyRoot(f.Path, roots) {
+			return
+		}
+		seen[key] = true
+		out = append(out, f)
+	}
 	for _, lang := range meta.Languages {
 		keys := language.ExpandLanguage(lang)
 		if len(keys) == 0 {
@@ -219,14 +245,20 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 		}
 		for _, key := range keys {
 			for _, f := range byLang[key] {
-				if seen[f.Path] {
-					continue
+				add(f)
+			}
+		}
+	}
+	if meta.SupportsEmbedded() {
+		for _, lang := range meta.Languages {
+			keys := language.ExpandLanguage(lang)
+			if len(keys) == 0 {
+				keys = []string{lang}
+			}
+			for _, key := range keys {
+				for _, f := range embeddedByLang[key] {
+					add(f)
 				}
-				if len(roots) > 0 && !matchesAnyRoot(f.Path, roots) {
-					continue
-				}
-				seen[f.Path] = true
-				out = append(out, f)
 			}
 		}
 	}
@@ -245,26 +277,87 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 	return out
 }
 
-// targetLanguageKeys returns every key a file should be indexed under: its
-// display name and its canonical ID, for the primary and secondary languages.
-// Analyzer metadata may declare either form (or an alias/family).
+// targetLanguageKeys returns every key a primary file is indexed under: its
+// display name and canonical ID. Embedded languages are indexed as projected
+// regions instead of re-indexing the whole host file.
 func targetLanguageKeys(f TargetFile) []string {
+	return languageKeys(f.LanguageID, f.Language)
+}
+
+func languageKeys(id, name string) []string {
 	var keys []string
 	add := func(v string) {
 		if v == "" {
 			return
 		}
 		keys = append(keys, v)
-		if id, ok := language.CanonicalID(v); ok && id != v {
-			keys = append(keys, id)
+		if canonical, ok := language.CanonicalID(v); ok && canonical != v {
+			keys = append(keys, canonical)
 		}
 	}
-	add(f.LanguageID)
-	add(f.Language)
-	for _, sec := range f.Secondary {
-		add(sec)
-	}
+	add(id)
+	add(name)
 	return keys
+}
+
+func targetIdentity(f TargetFile) string {
+	if f.Region == nil {
+		return f.Path
+	}
+	return fmt.Sprintf("%s#%d-%d", f.Path, f.Region.StartByte, f.Region.EndByte)
+}
+
+// projectEmbeddedTarget slices a host file to one region and prefixes newlines
+// (and first-line padding) so analyzer line numbers are host-file line numbers.
+func projectEmbeddedTarget(f TargetFile, region language.EmbeddedRegion) (TargetFile, bool) {
+	if region.StartByte < 0 || region.EndByte <= region.StartByte || region.EndByte > len(f.Content) {
+		return TargetFile{}, false
+	}
+	prefix := strings.Repeat("\n", max(0, region.StartLine-1)) +
+		strings.Repeat(" ", max(0, region.StartColumn-1))
+	out := f
+	out.LanguageID = region.LanguageID
+	out.Language = region.Language
+	if out.Language == "" {
+		out.Language = region.LanguageID
+	}
+	out.Embedded = nil
+	out.Content = prefix + f.Content[region.StartByte:region.EndByte]
+	out.Region = &region
+	return out, true
+}
+
+// dedupeFindings removes host/embedded duplicates using the contract key:
+// host file + range (line is the available range coordinate) + rule identity.
+func dedupeFindings(findings []review.Finding) []review.Finding {
+	if len(findings) < 2 {
+		return findings
+	}
+	sorted := make([]review.Finding, len(findings))
+	copy(sorted, findings)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].File != sorted[j].File {
+			return sorted[i].File < sorted[j].File
+		}
+		if sorted[i].Line != sorted[j].Line {
+			return sorted[i].Line < sorted[j].Line
+		}
+		if sorted[i].Rule != sorted[j].Rule {
+			return sorted[i].Rule < sorted[j].Rule
+		}
+		return sorted[i].Message < sorted[j].Message
+	})
+	seen := make(map[string]bool, len(sorted))
+	out := make([]review.Finding, 0, len(sorted))
+	for _, f := range sorted {
+		key := fmt.Sprintf("%s\x00%d\x00%s", f.File, f.Line, f.Rule)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, f)
+	}
+	return out
 }
 
 func matchesAnyRoot(filePath string, roots []string) bool {

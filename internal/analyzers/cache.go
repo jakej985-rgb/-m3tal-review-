@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
+	"strconv"
 	"sync"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/review"
@@ -125,18 +125,46 @@ func (c *ResultCache) key(analyzerID, configKey string, files []TargetFile) stri
 	h.Write([]byte{0})
 	sorted := make([]TargetFile, len(files))
 	copy(sorted, files)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].Path != sorted[j].Path {
+			return sorted[i].Path < sorted[j].Path
+		}
+		if targetRegionStart(sorted[i]) != targetRegionStart(sorted[j]) {
+			return targetRegionStart(sorted[i]) < targetRegionStart(sorted[j])
+		}
+		return targetRegionEnd(sorted[i]) < targetRegionEnd(sorted[j])
+	})
 	for _, f := range sorted {
 		h.Write([]byte(f.Path))
 		h.Write([]byte{0})
 		h.Write([]byte(f.Language))
 		h.Write([]byte{0})
-		h.Write([]byte(strings.Join(f.Secondary, ",")))
+		h.Write([]byte(f.LanguageID))
+		h.Write([]byte{0})
+		if f.Region != nil {
+			h.Write([]byte(strconv.Itoa(f.Region.StartByte)))
+			h.Write([]byte{':'})
+			h.Write([]byte(strconv.Itoa(f.Region.EndByte)))
+		}
 		h.Write([]byte{0})
 		h.Write([]byte(f.Content))
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func targetRegionStart(f TargetFile) int {
+	if f.Region == nil {
+		return -1
+	}
+	return f.Region.StartByte
+}
+
+func targetRegionEnd(f TargetFile) int {
+	if f.Region == nil {
+		return -1
+	}
+	return f.Region.EndByte
 }
 
 // Get returns cached findings for the analyzer + config + file set if present.

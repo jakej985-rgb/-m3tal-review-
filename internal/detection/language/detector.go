@@ -2,6 +2,8 @@ package language
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -101,6 +103,39 @@ func Detect(inv scanner.RepositoryInventory, cfg DetectConfig) RepositoryDetecti
 			res.Binary = append(res.Binary, f.Path)
 		}
 	}
+
+	embeddedStats := make(map[string]*EmbeddedLanguageInfo)
+	embeddedFiles := make(map[string]map[string]bool)
+	for _, fd := range res.Files {
+		for _, region := range fd.Embedded {
+			info, ok := embeddedStats[region.LanguageID]
+			if !ok {
+				info = &EmbeddedLanguageInfo{
+					ID:         region.LanguageID,
+					Name:       region.Language,
+					Confidence: 0.85,
+				}
+				embeddedStats[region.LanguageID] = info
+				embeddedFiles[region.LanguageID] = make(map[string]bool)
+			}
+			if !embeddedFiles[region.LanguageID][fd.Path] {
+				embeddedFiles[region.LanguageID][fd.Path] = true
+				info.FileCount++
+			}
+			info.RegionCount++
+			info.Evidence = appendUnique(info.Evidence, region.Evidence...)
+		}
+	}
+	for _, info := range embeddedStats {
+		sort.Strings(info.Evidence)
+		res.EmbeddedLanguages = append(res.EmbeddedLanguages, *info)
+	}
+	sort.Slice(res.EmbeddedLanguages, func(i, j int) bool {
+		if res.EmbeddedLanguages[i].FileCount != res.EmbeddedLanguages[j].FileCount {
+			return res.EmbeddedLanguages[i].FileCount > res.EmbeddedLanguages[j].FileCount
+		}
+		return res.EmbeddedLanguages[i].Name < res.EmbeddedLanguages[j].Name
+	})
 
 	for _, info := range langStats {
 		sort.Strings(info.Evidence)
@@ -252,13 +287,20 @@ func classifyFile(f scanner.FileEntry, inv scanner.RepositoryInventory, cfg Dete
 			ev = append(ev, manifestEv)
 			conf = 0.98
 		}
-		var sec []string
+		var embedded []EmbeddedRegion
 		if contentUsable {
-			if f.Ext == ".html" && strings.Contains(f.Header, "<script") {
-				sec = append(sec, displayName("javascript"))
+			var source string
+			switch {
+			case def.ID == "html":
+				source = embeddedSource(inv, f)
+				embedded = htmlScriptRegions(source)
+			case def.ID == "yaml" && isWorkflowPath(f.Path):
+				source = embeddedSource(inv, f)
+				embedded = workflowRunRegions(source)
 			}
-			if (f.Ext == ".yml" || f.Ext == ".yaml") && strings.Contains(f.Path, ".github/workflows/") && strings.Contains(f.Header, "run:") {
-				sec = append(sec, displayName("shell"))
+			if err := ValidateEmbeddedRegions(source, embedded); err != nil {
+				embedded = nil
+				ev = append(ev, "embedded regions rejected: "+err.Error())
 			}
 			if shebangID, shebangLine := detectShebang(f.Header); shebangID != "" {
 				if !compatibleEvidence(def.ID, shebangID) {
@@ -285,7 +327,8 @@ func classifyFile(f scanner.FileEntry, inv scanner.RepositoryInventory, cfg Dete
 			Path:               f.Path,
 			Language:           def.DisplayName,
 			LanguageID:         def.ID,
-			SecondaryLanguages: sec,
+			SecondaryLanguages: secondaryLanguages(embedded),
+			Embedded:           embedded,
 			Confidence:         conf,
 			Status:             status,
 			Evidence:           ev,
@@ -366,6 +409,64 @@ func compatibleEvidence(a, b string) bool {
 	}
 	jsRuntime := func(id string) bool { return id == "javascript" || id == "typescript" }
 	return jsRuntime(a) && jsRuntime(b)
+}
+
+func secondaryLanguages(regions []EmbeddedRegion) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, region := range regions {
+		name := region.Language
+		if name == "" {
+			name = displayName(region.LanguageID)
+		}
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
+func appendUnique(dst []string, values ...string) []string {
+	seen := make(map[string]bool, len(dst))
+	for _, value := range dst {
+		seen[value] = true
+	}
+	for _, value := range values {
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		dst = append(dst, value)
+	}
+	return dst
+}
+
+func isWorkflowPath(path string) bool {
+	return strings.Contains(filepath.ToSlash(path), ".github/workflows/")
+}
+
+// embeddedSource reads a bounded text prefix for embedded-region detection.
+// It falls back to the scanner header when the file cannot be read or exceeds
+// the bound, and refuses content that is not valid UTF-8.
+func embeddedSource(inv scanner.RepositoryInventory, f scanner.FileEntry) string {
+	if inv.Root == "" || f.Path == "" {
+		return f.Header
+	}
+	fh, err := os.Open(filepath.Join(inv.Root, filepath.FromSlash(f.Path)))
+	if err != nil {
+		return f.Header
+	}
+	defer fh.Close()
+	data, err := io.ReadAll(io.LimitReader(fh, maxEmbeddedSourceBytes+1))
+	if err != nil || len(data) > maxEmbeddedSourceBytes {
+		return f.Header
+	}
+	if !utf8.Valid(data) {
+		return ""
+	}
+	return string(data)
 }
 
 // contentUnusableEvidence explains why content-derived evidence was skipped.
