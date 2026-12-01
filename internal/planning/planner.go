@@ -41,6 +41,10 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 	for _, l := range det.Languages {
 		detectedLangs[canonicalLanguageKey(l.ID, l.Name)] += l.FileCount
 	}
+	embeddedLangs := make(map[string]int, len(det.EmbeddedLanguages))
+	for _, l := range det.EmbeddedLanguages {
+		embeddedLangs[canonicalLanguageKey(l.ID, l.Name)] += l.FileCount
+	}
 	detectedFW := make(map[string]framework.FrameworkInfo, len(frameworks))
 	for _, fw := range frameworks {
 		detectedFW[strings.ToLower(fw.Name)] = fw
@@ -97,6 +101,7 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 		case KindLanguage, KindSemantic:
 			matchedLang := ""
 			count := 0
+			embeddedCount := 0
 			for _, lang := range a.Languages {
 				for _, id := range language.ExpandLanguage(lang) {
 					if n := detectedLangs[id]; n > 0 {
@@ -105,18 +110,37 @@ func BuildPlan(det language.RepositoryDetection, frameworks []framework.Framewor
 						}
 						count += n
 					}
+					if n := embeddedLangs[id]; n > 0 {
+						if matchedLang == "" {
+							matchedLang = lang
+						}
+						embeddedCount += n
+					}
 				}
 			}
-			if count == 0 {
+			if count == 0 && embeddedCount == 0 {
 				plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
 					Analyzer: a,
 					Reason:   fmt.Sprintf("no %s files detected", strings.Join(a.Languages, "/")),
 				})
 				continue
 			}
+			if count == 0 && !a.SupportsEmbedded() {
+				plan.Skipped = append(plan.Skipped, SkippedAnalyzer{
+					Analyzer: a,
+					Reason:   fmt.Sprintf("only embedded %s content detected; analyzer does not declare embedded scope", matchedLang),
+				})
+				continue
+			}
+			reason := fmt.Sprintf("detected %d %s file(s)", count, matchedLang)
+			if count == 0 {
+				reason = fmt.Sprintf("embedded %s in %d host file(s)", matchedLang, embeddedCount)
+			} else if embeddedCount > 0 {
+				reason = fmt.Sprintf("detected %d %s file(s); embedded in %d host file(s)", count, matchedLang, embeddedCount)
+			}
 			plan.Selected = append(plan.Selected, PlannedAnalyzer{
 				Analyzer: a,
-				Reason:   fmt.Sprintf("detected %d %s file(s)", count, matchedLang),
+				Reason:   reason,
 			})
 
 		case KindFramework, KindInfrastructure:

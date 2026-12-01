@@ -99,6 +99,7 @@ func RegisterAll(reg *analyzers.Registry) {
 		meta: planning.AnalyzerMetadata{
 			ID: "lang-js", Name: "JavaScript language analysis", Kind: planning.KindLanguage,
 			Languages: []string{"JavaScript"}, Capabilities: []string{"ast", "static"},
+			Scopes:      []string{planning.ScopeFile, planning.ScopeEmbedded},
 			Description: "JavaScript security, bug, and slop analysis",
 		},
 		run: (ts.App{}).Run,
@@ -132,6 +133,7 @@ func RegisterAll(reg *analyzers.Registry) {
 		meta: planning.AnalyzerMetadata{
 			ID: "lang-shell", Name: "Shell language analysis", Kind: planning.KindLanguage,
 			Languages: []string{"Shell"}, Capabilities: []string{"static"},
+			Scopes:      []string{planning.ScopeFile, planning.ScopeEmbedded},
 			Description: "Shell script safety and strict-mode analysis",
 		},
 		run: (shell.App{}).Run,

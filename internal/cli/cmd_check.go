@@ -112,6 +112,12 @@ func runDetectCommand(args []string) error {
 	for _, l := range det.Languages {
 		fmt.Printf("  %-14s %4d file(s)  confidence=%.2f\n", l.Name, l.FileCount, l.Confidence)
 	}
+	if len(det.EmbeddedLanguages) > 0 {
+		fmt.Println("Embedded languages (not counted as standalone):")
+		for _, l := range det.EmbeddedLanguages {
+			fmt.Printf("  %-14s %4d host file(s), %3d region(s)  confidence=%.2f\n", l.Name, l.FileCount, l.RegionCount, l.Confidence)
+		}
+	}
 	if len(fws) > 0 {
 		fmt.Println("Detected frameworks & infrastructure:")
 		for _, f := range fws {
@@ -254,7 +260,7 @@ func runMultiLangCheckCommand(args []string) error {
 			Path:       f.Path,
 			Language:   lang,
 			LanguageID: langID,
-			Secondary:  fd.SecondaryLanguages,
+			Embedded:   fd.Embedded,
 			Content:    string(data),
 		})
 	}

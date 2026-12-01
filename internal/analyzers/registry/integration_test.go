@@ -59,7 +59,7 @@ func TestMixedLanguageEndToEndPipelineAndCache(t *testing.T) {
 			Path:       f.Path,
 			Language:   fd.Language,
 			LanguageID: fd.LanguageID,
-			Secondary:  fd.SecondaryLanguages,
+			Embedded:   fd.Embedded,
 			Content:    string(data),
 		})
 	}
