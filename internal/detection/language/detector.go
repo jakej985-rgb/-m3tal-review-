@@ -318,6 +318,21 @@ func classifyFile(f scanner.FileEntry, inv scanner.RepositoryInventory, cfg Dete
 			ev = append(ev, manifestEv)
 			conf = 0.98
 		}
+		// Qt translation files use the .ts extension but contain XML, not
+		// TypeScript. Treat the conflicting signals as ambiguous instead of
+		// routing translation files through TypeScript analyzers.
+		if def.ID == "typescript" && f.Ext == ".ts" && contentUsable && isXMLTranslationHeader(f.Header) {
+			return FileDetection{
+				Path:       f.Path,
+				Status:     Ambiguous,
+				Confidence: 0.5,
+				Evidence: []string{
+					"extension: .ts implies TypeScript",
+					"content inspection: XML translation file",
+					"conflicting evidence: extension and content disagree",
+				},
+			}
+		}
 		var embedded []EmbeddedRegion
 		if contentUsable {
 			var source string
@@ -560,6 +575,11 @@ func contentUnusableEvidence(f scanner.FileEntry) string {
 		return "binary content: content inspection skipped"
 	}
 	return "undecodable content (invalid UTF-8): content inspection skipped"
+}
+
+func isXMLTranslationHeader(header string) bool {
+	trimmed := strings.TrimSpace(header)
+	return strings.HasPrefix(trimmed, "<?xml") || strings.HasPrefix(trimmed, "<TS")
 }
 
 func hasCppSyntax(header string) bool {

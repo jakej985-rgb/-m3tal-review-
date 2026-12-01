@@ -44,6 +44,7 @@ func TestCodeCheckerMatchesCanonicalDetection(t *testing.T) {
 		{"data.bin", nil},
 		{"main.C", nil},
 		{"scripts/php", []byte("#!/usr/bin/php\n<?php echo 1;\n")},
+		{"translations/de.ts", []byte("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TS version=\"2.1\"></TS>\n")},
 		{"internal/cmd/entrypoint", []byte("package main\nfunc main() {}\n")},
 		{"config.inc", []byte("<?php echo 1;\n")},
 		{"include/blob.h", []byte{0x00, 0x01, 0x02}},
@@ -53,8 +54,8 @@ func TestCodeCheckerMatchesCanonicalDetection(t *testing.T) {
 		canonical := detectionlanguage.DetectFile(tc.file, tc.content, nil)
 		want := LanguageUnknown
 		if canonical.Status == detectionlanguage.Detected {
-			// Every fixture in this table is a language the review rules
-			// support, so parity must be exact: no conversion may intervene.
+			// Every detected fixture in this table is a language the review
+			// rules support, so parity must be exact: no conversion may intervene.
 			want = CodeLanguage(canonical.LanguageID)
 		}
 
@@ -206,6 +207,7 @@ func TestCodeCheckerShebangAmbiguityAndBinaryBehavior(t *testing.T) {
 		{"scripts/php", []byte("#!/usr/bin/php\n<?php echo 1;\n"), LanguagePHP, ConfidenceHigh},
 		{"scripts/ruby", []byte("#!/usr/bin/env ruby\nputs 1\n"), LanguageUnknown, ConfidenceLow},
 		{"scripts/fish", []byte("#!/usr/bin/env fish\necho hi\n"), LanguageUnknown, ConfidenceLow},
+		{"translations/de.ts", []byte("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TS version=\"2.1\"></TS>\n"), LanguageUnknown, ConfidenceLow},
 		{"internal/cmd/entrypoint", []byte("package main\nfunc main() {}\n"), LanguageUnknown, ConfidenceLow},
 		{"config.inc", []byte("<?php echo 1;\n"), LanguageUnknown, ConfidenceLow},
 		{"include/api.h", []byte("namespace api { class Service {}; }\n"), LanguageCpp, ConfidenceMedium},

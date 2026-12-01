@@ -76,6 +76,26 @@ func TestDetectFileUsesBoundedHeader(t *testing.T) {
 	}
 }
 
+func TestDetectFileRejectsXMLTranslationTypeScript(t *testing.T) {
+	for _, content := range []string{
+		"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TS version=\"2.1\"></TS>\n",
+		"\n<TS version=\"2.1\"></TS>\n",
+	} {
+		got := DetectFile("translations/de.ts", []byte(content), nil)
+		if got.Status != Ambiguous {
+			t.Errorf("Qt .ts translation must be ambiguous, got %+v", got)
+		}
+		if got.LanguageID != "" {
+			t.Errorf("Qt .ts translation must not be assigned a language, got %+v", got)
+		}
+	}
+
+	got := DetectFile("models/user.ts", []byte("export interface User { id: string; }\n"), nil)
+	if got.Status != Detected || got.LanguageID != "typescript" {
+		t.Fatalf("ordinary TypeScript must stay detected, got %+v", got)
+	}
+}
+
 func TestDetectFileShebangCoverage(t *testing.T) {
 	cases := []struct {
 		file string
