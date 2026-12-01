@@ -209,6 +209,8 @@ func TestCodeCheckerShebangAmbiguityAndBinaryBehavior(t *testing.T) {
 		{"scripts/fish", []byte("#!/usr/bin/env fish\necho hi\n"), LanguageUnknown, ConfidenceLow},
 		{"translations/de.ts", []byte("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<TS version=\"2.1\"></TS>\n"), LanguageUnknown, ConfidenceLow},
 		{"internal/cmd/entrypoint", []byte("package main\nfunc main() {}\n"), LanguageUnknown, ConfidenceLow},
+		// .inc PHP was legacy content sniffing; canonical detection does not
+		// classify .inc, so it remains unknown for review rules.
 		{"config.inc", []byte("<?php echo 1;\n"), LanguageUnknown, ConfidenceLow},
 		{"include/api.h", []byte("namespace api { class Service {}; }\n"), LanguageCpp, ConfidenceMedium},
 		{"include/lib.h", []byte("#include <stdio.h>\ntypedef struct { int id; } t;\n"), LanguageUnknown, ConfidenceLow},

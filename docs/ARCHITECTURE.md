@@ -155,9 +155,9 @@ Language classification is owned by `internal/detection/language` (catalog,
 multi-evidence file detection, and override matching).
 `internal/review/language/lang_checker.go` is a compatibility adapter that
 converts those canonical results into the `CodeLanguage` shape used by the
-review and slop routers; it contains no extension table of its own. Common
-extensions without an analyzer are reported as unanalyzed, which marks the run
-incomplete.
+review and slop routers; it contains no language-detection extension table of
+its own (`IsLikelySourceFile` is coverage policy only). Common extensions
+without an analyzer are reported as unanalyzed, which marks the run incomplete.
 
 ## Storage layout (`.m3tal-review/`)
 

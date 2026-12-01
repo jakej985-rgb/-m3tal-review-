@@ -1,8 +1,8 @@
 // Package language is the legacy per-file detection facade used by the review
 // rules. Language classification is owned by internal/detection/language; this
 // package only converts canonical results into the historical CodeLanguage and
-// Confidence shape. It contains no extension table, shebang parser, or content
-// sniffer of its own.
+// Confidence shape. It contains no language-detection extension table, shebang
+// parser, or content sniffer of its own; IsLikelySourceFile is coverage policy.
 package language
 
 import (
