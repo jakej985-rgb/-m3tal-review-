@@ -239,6 +239,7 @@ func (r *Registry) RunPlan(ctx context.Context, plan planning.ExecutionPlan, roo
 	sort.Slice(rep.Statuses, func(i, j int) bool {
 		return rep.Statuses[i].ID < rep.Statuses[j].ID
 	})
+	stampEmbeddedRanges(rep.Findings, files)
 	rep.Findings = review.PrioritizeFindings(review.AssignFindingIDs(dedupeFindings(rep.Findings)))
 	return rep
 }
@@ -412,8 +413,45 @@ func projectEmbeddedTarget(f TargetFile, region language.EmbeddedRegion) (Target
 	return out, true
 }
 
-// dedupeFindings removes host/embedded duplicates using the current line-level
-// key: host file + line + rule identity. Range-level identity remains a follow-up.
+// stampEmbeddedRanges annotates findings that fall inside exactly one embedded
+// region with that region's host-file range. Findings already carrying a range
+// are left untouched. Host and embedded analyzers can then deduplicate on the
+// same range identity instead of only the host line.
+func stampEmbeddedRanges(findings []review.Finding, files []TargetFile) {
+	regionsByFile := make(map[string][]language.EmbeddedRegion)
+	for _, f := range files {
+		for _, region := range f.Embedded {
+			regionsByFile[f.Path] = append(regionsByFile[f.Path], region)
+		}
+	}
+	for i := range findings {
+		f := &findings[i]
+		if f.EndByte > f.StartByte {
+			continue
+		}
+		var matched *language.EmbeddedRegion
+		matches := 0
+		for j := range regionsByFile[f.File] {
+			region := &regionsByFile[f.File][j]
+			if f.Line < region.StartLine || f.Line > region.EndLine {
+				continue
+			}
+			matched = region
+			matches++
+		}
+		if matches != 1 {
+			continue
+		}
+		f.StartByte = matched.StartByte
+		f.EndByte = matched.EndByte
+		f.StartColumn = matched.StartColumn
+		f.EndColumn = matched.EndColumn
+	}
+}
+
+// dedupeFindings removes host/embedded duplicates using range identity when it
+// is available: host file + start/end byte + rule. Findings without a range
+// retain the line-level key so non-embedded findings keep their prior behavior.
 func dedupeFindings(findings []review.Finding) []review.Finding {
 	if len(findings) < 2 {
 		return findings
@@ -423,6 +461,12 @@ func dedupeFindings(findings []review.Finding) []review.Finding {
 	sort.SliceStable(sorted, func(i, j int) bool {
 		if sorted[i].File != sorted[j].File {
 			return sorted[i].File < sorted[j].File
+		}
+		if sorted[i].StartByte != sorted[j].StartByte {
+			return sorted[i].StartByte < sorted[j].StartByte
+		}
+		if sorted[i].EndByte != sorted[j].EndByte {
+			return sorted[i].EndByte < sorted[j].EndByte
 		}
 		if sorted[i].Line != sorted[j].Line {
 			return sorted[i].Line < sorted[j].Line
@@ -436,6 +480,9 @@ func dedupeFindings(findings []review.Finding) []review.Finding {
 	out := make([]review.Finding, 0, len(sorted))
 	for _, f := range sorted {
 		key := fmt.Sprintf("%s\x00%d\x00%s", f.File, f.Line, f.Rule)
+		if f.EndByte > f.StartByte {
+			key = fmt.Sprintf("%s\x00%d\x00%d\x00%s", f.File, f.StartByte, f.EndByte, f.Rule)
+		}
 		if seen[key] {
 			continue
 		}

@@ -140,4 +140,35 @@ func TestRunPlanDeduplicatesHostAndEmbeddedFindings(t *testing.T) {
 	if rep.Findings[0].File != "page.html" || rep.Findings[0].Line != 3 {
 		t.Fatalf("deduped finding lost its host location: %+v", rep.Findings[0])
 	}
+	if rep.Findings[0].StartByte != regions[0].StartByte || rep.Findings[0].EndByte != regions[0].EndByte {
+		t.Fatalf("deduped finding lost its host range: %+v", rep.Findings[0])
+	}
+	if rep.Findings[0].StartColumn != 1 || rep.Findings[0].EndColumn != 13 {
+		t.Fatalf("deduped finding lost its host columns: %+v", rep.Findings[0])
+	}
+}
+
+func TestDedupeFindingsUsesRangeIdentity(t *testing.T) {
+	first := review.Finding{File: "page.html", Line: 3, Rule: "dup/rule", StartByte: 10, EndByte: 20}
+	second := review.Finding{File: "page.html", Line: 3, Rule: "dup/rule", StartByte: 30, EndByte: 40}
+	duplicate := first
+
+	got := dedupeFindings([]review.Finding{first, second, duplicate})
+	if len(got) != 2 {
+		t.Fatalf("expected two findings with distinct ranges, got %+v", got)
+	}
+	if got[0].StartByte != 10 || got[1].StartByte != 30 {
+		t.Fatalf("range identity was not preserved: %+v", got)
+	}
+}
+
+func TestDedupeFindingsKeepsLineFallbackWithoutRange(t *testing.T) {
+	finding := review.Finding{File: "main.go", Line: 7, Rule: "lint/rule"}
+	duplicate := finding
+	duplicate.Message = "same line, same rule"
+
+	got := dedupeFindings([]review.Finding{finding, duplicate})
+	if len(got) != 1 {
+		t.Fatalf("expected line fallback to collapse duplicates, got %+v", got)
+	}
 }
