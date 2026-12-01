@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/analyzers"
 	"github.com/jakej985-rgb/m3tal-review/internal/analyzers/registry"
@@ -24,6 +26,11 @@ type detectCLIOptions struct {
 	Profile          string
 	Language         []string
 	AmbiguousHeaders string
+	MaxFiles         int
+	MaxBytes         int64
+	MaxFileBytes     int64
+	MaxDepth         int
+	ScanTimeout      time.Duration
 }
 
 func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
@@ -32,6 +39,11 @@ func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
 		Format:           "text",
 		Profile:          "fast",
 		AmbiguousHeaders: planning.AmbiguousHeadersSkip,
+		MaxFiles:         10000,
+		MaxBytes:         128 << 20,
+		MaxFileBytes:     2 << 20,
+		MaxDepth:         64,
+		ScanTimeout:      2 * time.Minute,
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -57,6 +69,19 @@ func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
 			opts.AmbiguousHeaders = args[i]
 		case strings.HasPrefix(arg, "--ambiguous-headers="):
 			_, opts.AmbiguousHeaders, _ = strings.Cut(arg, "=")
+		case arg == "--max-files" || arg == "--max-bytes" || arg == "--max-file-bytes" || arg == "--max-depth" || arg == "--scan-timeout":
+			if i+1 >= len(args) {
+				return opts, fmt.Errorf("%s requires a value", arg)
+			}
+			i++
+			if err := opts.setScanLimit(arg, args[i]); err != nil {
+				return opts, err
+			}
+		case strings.HasPrefix(arg, "--max-files=") || strings.HasPrefix(arg, "--max-bytes=") || strings.HasPrefix(arg, "--max-file-bytes=") || strings.HasPrefix(arg, "--max-depth=") || strings.HasPrefix(arg, "--scan-timeout="):
+			name, value, _ := strings.Cut(arg, "=")
+			if err := opts.setScanLimit(name, value); err != nil {
+				return opts, err
+			}
 		case !strings.HasPrefix(arg, "-"):
 			opts.Target = arg
 		default:
@@ -77,6 +102,46 @@ func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
 	return opts, nil
 }
 
+func (o *detectCLIOptions) setScanLimit(name, raw string) error {
+	switch name {
+	case "--scan-timeout":
+		d, err := time.ParseDuration(raw)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("%s requires a positive duration", name)
+		}
+		o.ScanTimeout = d
+		return nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 {
+		return fmt.Errorf("%s requires a positive integer", name)
+	}
+	switch name {
+	case "--max-files":
+		o.MaxFiles = int(value)
+	case "--max-bytes":
+		o.MaxBytes = value
+	case "--max-file-bytes":
+		o.MaxFileBytes = value
+	case "--max-depth":
+		o.MaxDepth = int(value)
+	}
+	return nil
+}
+
+func (o detectCLIOptions) scanOptions() scanner.ScanOptions {
+	opts := scanner.ScanOptions{
+		MaxFiles:     o.MaxFiles,
+		MaxBytes:     o.MaxBytes,
+		MaxFileBytes: o.MaxFileBytes,
+		MaxDepth:     o.MaxDepth,
+	}
+	if o.ScanTimeout > 0 {
+		opts.Deadline = time.Now().Add(o.ScanTimeout)
+	}
+	return opts
+}
+
 func printJSON(v any) error {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -88,7 +153,7 @@ func runScanCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	inv, err := scanner.Scan(opts.Target, scanner.ScanOptions{})
+	inv, err := scanner.Scan(opts.Target, opts.scanOptions())
 	if err != nil {
 		return err
 	}
@@ -96,6 +161,12 @@ func runScanCommand(args []string) error {
 		return printJSON(inv)
 	}
 	fmt.Printf("Repository: %s\nFiles: %d\nManifests: %d\n", inv.Root, len(inv.Files), len(inv.Manifests))
+	if inv.Truncated {
+		fmt.Printf("Scan truncated: %d reason(s)\n", len(inv.Skipped))
+		for _, skipped := range inv.Skipped {
+			fmt.Printf("  %s: %s\n", skipped.Path, skipped.Reason)
+		}
+	}
 	return nil
 }
 
@@ -108,13 +179,14 @@ type repositoryAnalysis struct {
 	Detection            language.RepositoryDetection
 	Frameworks           []framework.FrameworkInfo
 	FrameworkDiagnostics []string
+	ScanSkipped          []scanner.SkipReason
 	BuildSystems         []buildsystem.BuildSystemInfo
 	Registry             *analyzers.Registry
 	Plan                 planning.ExecutionPlan
 }
 
 func loadRepositoryAnalysis(opts detectCLIOptions) (repositoryAnalysis, error) {
-	inv, err := scanner.Scan(opts.Target, scanner.ScanOptions{})
+	inv, err := scanner.Scan(opts.Target, opts.scanOptions())
 	if err != nil {
 		return repositoryAnalysis{}, err
 	}
@@ -134,6 +206,7 @@ func loadRepositoryAnalysis(opts detectCLIOptions) (repositoryAnalysis, error) {
 		Detection:            det,
 		Frameworks:           fws,
 		FrameworkDiagnostics: frameworkDetection.Diagnostics,
+		ScanSkipped:          inv.Skipped,
 		BuildSystems:         builds,
 		Registry:             reg,
 		Plan:                 plan,
@@ -158,15 +231,23 @@ func runDetectCommand(args []string) error {
 			Languages            language.RepositoryDetection  `json:"languages"`
 			Frameworks           []framework.FrameworkInfo     `json:"frameworks"`
 			FrameworkDiagnostics []string                      `json:"framework_diagnostics,omitempty"`
+			ScanTruncated        bool                          `json:"scan_truncated,omitempty"`
+			ScanSkipped          []scanner.SkipReason          `json:"scan_skipped,omitempty"`
 			BuildSystems         []buildsystem.BuildSystemInfo `json:"build_systems"`
 			Plan                 planning.ExecutionPlan        `json:"plan"`
-		}{Languages: det, Frameworks: fws, FrameworkDiagnostics: analysis.FrameworkDiagnostics, BuildSystems: builds, Plan: analysis.Plan})
+		}{Languages: det, Frameworks: fws, FrameworkDiagnostics: analysis.FrameworkDiagnostics, ScanTruncated: analysis.Inventory.Truncated, ScanSkipped: analysis.ScanSkipped, BuildSystems: builds, Plan: analysis.Plan})
 	}
 
 	if len(analysis.FrameworkDiagnostics) > 0 {
 		fmt.Println("Framework diagnostics:")
 		for _, diagnostic := range analysis.FrameworkDiagnostics {
 			fmt.Println("  " + diagnostic)
+		}
+	}
+	if analysis.Inventory.Truncated {
+		fmt.Printf("Scan truncated: %d reason(s)\n", len(analysis.ScanSkipped))
+		for _, skipped := range analysis.ScanSkipped {
+			fmt.Printf("  %s: %s\n", skipped.Path, skipped.Reason)
 		}
 	}
 	fmt.Println("Detected languages:")
@@ -284,6 +365,7 @@ func runMultiLangCheckCommand(args []string) error {
 	fws := analysis.Frameworks
 	plan := analysis.Plan
 	reg := analysis.Registry
+	scanSkipped := append([]scanner.SkipReason(nil), analysis.ScanSkipped...)
 
 	langByPath := make(map[string]language.FileDetection, len(det.Files))
 	for _, fd := range det.Files {
@@ -329,7 +411,7 @@ func runMultiLangCheckCommand(args []string) error {
 
 	unresolvedAmbiguous := unresolvedAmbiguousFiles(plan)
 	analyzersIncomplete := rep.Incomplete
-	if len(skippedFiles) > 0 || len(unresolvedAmbiguous) > 0 {
+	if inv.Truncated || len(analysis.FrameworkDiagnostics) > 0 || len(skippedFiles) > 0 || len(unresolvedAmbiguous) > 0 {
 		rep.Incomplete = true
 	}
 	if opts.Format == "json" {
@@ -338,6 +420,7 @@ func runMultiLangCheckCommand(args []string) error {
 			Statuses                 []analyzers.AnalyzerStatus `json:"statuses"`
 			Incomplete               bool                       `json:"incomplete,omitempty"`
 			SkippedFiles             []string                   `json:"skipped_files,omitempty"`
+			ScanSkipped              []scanner.SkipReason       `json:"scan_skipped,omitempty"`
 			AmbiguousFiles           []planning.AmbiguousFile   `json:"ambiguous_files,omitempty"`
 			UnresolvedAmbiguousFiles []string                   `json:"unresolved_ambiguous_files,omitempty"`
 			AmbiguousHeaderPolicy    string                     `json:"ambiguous_header_policy"`
@@ -347,6 +430,7 @@ func runMultiLangCheckCommand(args []string) error {
 			Statuses:                 rep.Statuses,
 			Incomplete:               rep.Incomplete,
 			SkippedFiles:             skippedFiles,
+			ScanSkipped:              scanSkipped,
 			AmbiguousFiles:           plan.AmbiguousFiles,
 			UnresolvedAmbiguousFiles: unresolvedAmbiguous,
 			AmbiguousHeaderPolicy:    plan.AmbiguousHeaderPolicy,
@@ -369,11 +453,23 @@ func runMultiLangCheckCommand(args []string) error {
 		if len(skippedFiles) > 0 {
 			fmt.Printf("Skipped %d file(s) exceeding size budget.\n", len(skippedFiles))
 		}
+		if inv.Truncated {
+			fmt.Printf("Scan truncated with %d reason(s).\n", len(scanSkipped))
+			for _, skipped := range scanSkipped {
+				fmt.Printf("  %s: %s\n", skipped.Path, skipped.Reason)
+			}
+		}
 	}
 	if rep.Incomplete {
-		reasons := make([]string, 0, 3)
+		reasons := make([]string, 0, 4)
 		if analyzersIncomplete {
 			reasons = append(reasons, "one or more analyzers failed or were missing")
+		}
+		if inv.Truncated {
+			reasons = append(reasons, fmt.Sprintf("scan was truncated by a budget or deadline (%d reason(s))", len(scanSkipped)))
+		}
+		if len(analysis.FrameworkDiagnostics) > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d framework manifest diagnostic(s) degraded detection", len(analysis.FrameworkDiagnostics)))
 		}
 		if len(skippedFiles) > 0 {
 			reasons = append(reasons, fmt.Sprintf("%d file(s) were skipped by size limits", len(skippedFiles)))
