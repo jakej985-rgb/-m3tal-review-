@@ -2,18 +2,16 @@
 
 Status: **inventory only.**
 
-Baseline: **`origin/main` at `e59eeb8`**. Analyzer changes on
-`feat/phase8-analyzer-coverage` are excluded, so this inventory reflects merged
-Phase 7 behavior. Re-run the inventory after that work lands in `main`.
+Baseline: **`main` at `bc38667`** (2026-12-09). This refresh follows #235 and
+replaces the counts taken at `e59eeb8` in the first inventory.
 
 This inventory maps rule ownership across the nine registered language apps, the
 embedded app registry, the default review engine, and the current test evidence.
-It is the baseline for Phase 8.2 (Go parity and legacy retirement) and later
-coverage work.
+It is the baseline for Phase 8.2 (ownership contract) and later coverage work.
 
 ## Method
 
-Reproduce from a clean `origin/main` worktree:
+Reproduce from a clean `main` worktree:
 
 ```bash
 APPDIR=$(mktemp -d)
@@ -23,6 +21,7 @@ done
 
 go run ./cmd/m3tal-review apps list --app-path "$APPDIR" --format json
 go run ./cmd/m3tal-review apps doctor --app-path "$APPDIR" --format json
+go run ./cmd/m3tal-review list-rules
 go test -count=1 ./internal/apps -run TestLanguageAppsConformance
 ```
 
@@ -30,69 +29,90 @@ The comparison also reads each `internal/apps/*/review-app.json`, the embedded
 `internal/apps/registry.json`, app `Describe` output, app source, app tests, and
 the built-in `internal/review` rule registries.
 
+Counting rules:
+
+- Rule counts and manifest sets come from `internal/apps/*/review-app.json`.
+- `Describe` sets come from `Rules[].id` in the `apps list` JSON.
+- A **direct test reference** means the exact rule ID appears in a `*_test.go`
+  file under `internal/apps`. Conformance references are counted in their own
+  column. No `testdata` directories exist under `internal/apps`; every test uses
+  inline strings.
+- Rules with no direct reference can be listed with:
+
+```bash
+for id in $(jq -r '.rules[]' internal/apps/*/review-app.json); do
+  grep -rqF "\"$id\"" internal/apps --include='*_test.go' || echo "$id"
+done
+```
+
 ## Baseline
 
 - **9 apps discovered**, all `review-app/1`, version `0.1.0`.
 - **`apps doctor` healthy**: no missing required app, no discovery diagnostics.
-- **73 app rules** declared in manifests.
+- **74 app rules** declared in manifests.
 - **Manifest/Describe parity is exact** for all nine apps: every manifest rule is
   present in `Describe`, with no extra `Describe` rules.
-- **Every declared app rule appears in its app source**; no phantom manifest rule
-  was found.
-- **No exact duplicate rule IDs** across apps, and **no duplicate extension claims**
-  in the discovered app set.
-- `review-go` is the only required app; the other eight are optional.
-- `review-go`, `review-repo`, and `review-shell` advertise `fix`; all three have
-  an implemented `Fix` path. `review-go` has direct Fix tests; `review-repo` and
-  `review-shell` do not, so their capability is implemented but not directly
-  regression-tested.
+- **No exact duplicate rule IDs** across apps. Two slugs repeat across languages
+  by design: `empty-catch` in C++, TypeScript and Dart, and
+  `redundant-bool-compare` in Dart, Python and Go. The full IDs stay unique.
+- **`review-go` is the only required app**; the other eight are optional.
+- **155 built-in rule entries** are listed by `list-rules`.
+- `review-go`, `review-repo` and `review-shell` advertise `fix`. Only
+  `review-go` has direct Fix tests; the other two have none.
 
 ## App inventory
 
 | App | Rules | Required | Extensions | File patterns | Inputs | Capabilities |
-| :--- | ---: | :--- | ---: | :--- | :--- | :--- |
-| `review-go` | 15 | yes | 1 | none | content, worktree | fix |
-| `review-ts` | 9 | no | 8 | none | content | none |
-| `review-python` | 10 | no | 2 | none | content | none |
+| :--- | ---: | :--- | ---: | ---: | :--- | :--- |
+| `review-go` | 16 | yes | 1 | 0 | content, worktree | fix |
+| `review-ts` | 9 | no | 10 | 0 | content | none |
+| `review-python` | 10 | no | 2 | 0 | content | none |
 | `review-shell` | 8 | no | 3 | 6 | content | fix |
 | `review-repo` | 11 | no | 5 | 7 | content | fix |
-| `review-rust` | 5 | no | 1 | none | content | none |
-| `review-cpp` | 4 | no | 7 | none | content | none |
-| `review-jvm` | 4 | no | 3 | none | content | none |
-| `review-dart` | 7 | no | 1 | none | content | none |
-| **Total** | **73** | | | | | |
+| `review-rust` | 5 | no | 1 | 0 | content | none |
+| `review-cpp` | 4 | no | 7 | 0 | content | none |
+| `review-jvm` | 4 | no | 3 | 0 | content | none |
+| `review-dart` | 7 | no | 1 | 0 | content | none |
+| **Total** | **74** | | | | | |
 
 ## Test evidence
 
 `TestLanguageAppsConformance` is a smoke test: one clean input and one bad input
-per app, asserting one named rule. It currently asserts **9 of 73 app rules**.
-The table below counts direct rule-ID references in app tests and in the
-conformance case; it does not claim line coverage.
+per app, asserting one named rule. It asserts **9 of 74 app rules** and has
+`//go:build !windows`, so it does not run on Windows.
 
-| App | Rules | In conformance | In app tests | Any direct test ref | No direct ref |
+The table counts direct rule-ID references in `internal/apps/**/*_test.go`. It
+does not claim line coverage, and it does not count a rule as tested unless its
+ID appears in a test.
+
+| App | Rules | In conformance | In app tests | Any direct ref | No direct ref |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `review-go` | 15 | 1 | 8 | 10 | 5 |
-| `review-ts` | 9 | 1 | 1 | 2 | 7 |
+| `review-go` | 16 | 1 | 10 | 10 | 6 |
+| `review-ts` | 9 | 1 | 3 | 4 | 5 |
 | `review-python` | 10 | 1 | 0 | 1 | 9 |
-| `review-shell` | 8 | 1 | 2 | 4 | 4 |
+| `review-shell` | 8 | 1 | 2 | 3 | 5 |
 | `review-repo` | 11 | 1 | 7 | 8 | 3 |
 | `review-rust` | 5 | 1 | 0 | 1 | 4 |
 | `review-cpp` | 4 | 1 | 0 | 1 | 3 |
 | `review-jvm` | 4 | 1 | 0 | 1 | 3 |
-| `review-dart` | 7 | 1 | 4 | 5 | 2 |
-| **Total** | **73** | **9** | **22** | **33** | **40** |
+| `review-dart` | 7 | 1 | 4 | 4 | 3 |
+| **Total** | **74** | **9** | **26** | **33** | **41** |
+
+There are **0 per-rule fixture directories** under `internal/apps`. This is an
+evidence gap, not proof that the 41 rules are broken. Phase 8.4 should add
+positive and negative fixtures per rule before Phase 8.5 retires anything.
 
 ### Rules with no direct test reference
 
 - `cpp/bug/empty-catch`, `cpp/security/command-exec`,
   `cpp/slop/using-namespace-header`
-- `dart/security/webview-js-unrestricted`,
+- `dart/bug/empty-catch`, `dart/security/webview-js-unrestricted`,
   `dart/slop/missing-semantics-label`
-- `go/security/exec-command-var`, `go/security/sql-string-concat`,
-  `go/security/ssrf-unvalidated-url`, `go/slop/else-after-return`,
-  `go/slop/restating-comment`
-- `jvm/security/command-injection`,
-  `jvm/security/insecure-deserialization`, `jvm/slop/debug-leftover`
+- `go/security/tls-insecure-skip-verify`, `go/security/exec-command-var`,
+  `go/security/sql-string-concat`, `go/security/ssrf-unvalidated-url`,
+  `go/slop/restating-comment`, `go/slop/else-after-return`
+- `jvm/security/insecure-deserialization`, `jvm/security/command-injection`,
+  `jvm/slop/debug-leftover`
 - `py/bug/bare-except`, `py/bug/ruff-diagnostic`, `py/security/eval-exec`,
   `py/security/ruff-security`, `py/security/sql-fstring`,
   `py/security/subprocess-shell-true`, `py/security/unsafe-deserialization`,
@@ -102,21 +122,19 @@ conformance case; it does not claim line coverage.
 - `rust/bug/clippy-diagnostic`, `rust/bug/unwrap-in-prod`,
   `rust/security/insecure-tls`, `rust/slop/broad-allow-lint`
 - `shell/bug/cd-without-exit`, `shell/security/actions-unpinned-uses`,
-  `shell/security/unquoted-rm-var`, `shell/slop/missing-strict-mode`
-- `ts/bug/empty-catch`, `ts/bug/eslint-diagnostic`, `ts/bug/missing-radix`,
+  `shell/security/pipe-to-shell`, `shell/security/unquoted-rm-var`,
+  `shell/slop/missing-strict-mode`
+- `ts/bug/eslint-diagnostic`, `ts/bug/missing-radix`,
   `ts/bug/non-strict-equality`, `ts/security/child-process-exec`,
-  `ts/security/dom-xss`, `ts/slop/redundant-boolean`
-
-This is an evidence gap, not proof that those rules are broken. Phase 8.2 should
-turn these into per-rule positive/negative fixtures before legacy removal.
+  `ts/slop/redundant-boolean`
 
 ### Capability evidence
 
 `review-go` has direct Fix coverage in `TestRunFix` and
 `TestRunFixMultilineBoolCompare`. `review-repo` and `review-shell` implement
-`Fix`, and the shared CLI supports `--fix`, but their app tests only exercise
-analysis. Add direct Fix fixtures for both before treating the advertised
-capability as regression-tested.
+`Fix`, and the shared CLI supports `--fix`, but neither app has a test that
+calls it. Add direct Fix fixtures for both before treating the advertised
+capability as regression-tested (#231).
 
 ## Duplicate ownership
 
@@ -134,14 +152,15 @@ route these paths through file patterns:
 
 `Route` considers every app for every file, so these paths can be sent to both
 apps. Their rule sets differ, but both contain GitHub Actions and container
-concerns; this is a duplicate-analysis risk to resolve in 8.2, not a current
-finding that every file produces duplicates.
+concerns; this is a duplicate-analysis risk to resolve in 8.3 (#236), not a
+current finding that every file produces duplicates.
 
 ### Legacy built-in vs app ownership
 
 The following built-in rules remain active in `review.DefaultRules` while an app
-now owns the same defect class under a different ID. These are semantic overlaps,
-not exact-ID duplicates; differential fixtures are required before retirement.
+now owns the same defect class under a different ID. All are present in the
+155-entry `list-rules` output at `bc38667`. These are semantic overlaps, not
+exact-ID duplicates; differential fixtures are required before retirement.
 
 | Built-in rule | App rule | Area |
 | :--- | :--- | :--- |
@@ -180,7 +199,8 @@ The app registry is not a complete mirror of app metadata:
 
 - `review-repo` advertises `.yml` and `.yaml` in its manifest/`Describe`, but
   `internal/apps/registry.json` lists only `.env`, `.tf`, and `.tfvars` for that
-  app. Because `review-repo` is optional, `apps doctor` does not flag this drift.
+  app. This is the only extension drift at `bc38667`. Because `review-repo` is
+  optional, `apps doctor` does not flag it.
 - The registry records extensions, not app file patterns, so `review-shell`'s
   Dockerfile/workflow claims and `review-repo`'s manifest patterns are not
   represented there.
@@ -191,6 +211,19 @@ The app registry is not a complete mirror of app metadata:
   that the manifest rule set equals the `Describe` rule set, even though they
   currently match for all nine apps.
 
+## Changes since the first inventory (`e59eeb8`)
+
+- Declared rules: **73 → 74**. Go gained `go/security/tls-insecure-skip-verify`,
+  so `review-go` is 16 rules, not 15.
+- Direct test references: **33 of 74**. Rules with no direct reference: **41**,
+  including the new Go rule.
+- `review-ts` counts **10 extensions** here; the first table said 8. The manifest
+  and registry agree on the current 10.
+- Registry drift is unchanged: only `review-repo` `.yml`/`.yaml`.
+- Manifest/`Describe` parity is still exact for all nine apps.
+- The `review-repo` / `review-shell` route overlap is unchanged.
+- No `testdata` fixture directories exist.
+
 ## Phase 8.2 implications
 
 1. Add an ownership assertion: manifest rules == `Describe` rules, rule IDs are
@@ -199,9 +232,10 @@ The app registry is not a complete mirror of app metadata:
 2. Resolve `review-repo`/`review-shell` route overlap and decide whether each
    workflow/Dockerfile concern has one owner or intentionally split rules.
 3. Retire built-in language rules only after differential fixtures show the app
-   reports the same defect with a stable, documented identity.
-4. Add per-rule fixtures for the 40 rules with no direct reference, starting with
-   security and C/C++/JVM/Rust rules that currently depend only on smoke tests.
-5. Add direct Fix fixtures for `review-repo` and `review-shell`.
+   reports the same defect with a stable, documented identity (8.5).
+4. Add per-rule fixtures for the 41 rules with no direct reference, starting with
+   security and C/C++/JVM/Rust rules that currently depend only on smoke tests
+   (8.4).
+5. Add direct Fix fixtures for `review-repo` and `review-shell` (8.6).
 6. Keep legacy-only rules until their app equivalents exist; do not delete broad
    built-in security/slop coverage as part of a Go-only migration.
