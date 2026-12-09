@@ -1,19 +1,18 @@
 name: CI
 
 on:
-  # Branch CI comes from the pull_request event. Running push for every branch
-  # too started a second full matrix for the same commit, and the duplicate
-  # could be cancelled for runner capacity and leave failed checks on the PR.
+  # Branch CI comes from the pull_request event; running push for every branch
+  # started a second full matrix for the same commit.
   push:
     branches: [main]
   pull_request:
     branches: ["**"]
 
-# Push and pull_request runs on the same branch share one group, so a newer run
-# supersedes an older one (for example, two quick pushes to the same PR).
+# One group per PR or branch. A newer PR run supersedes the previous one, so
+# rapid pushes run the suite once; main runs queue instead of cancelling.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
