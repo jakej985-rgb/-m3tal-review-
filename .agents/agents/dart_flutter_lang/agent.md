@@ -23,15 +23,15 @@ You are the **Dart & Flutter Specialist** for `m3tal-review`. You audit Dart (`.
 
 ## Scope & Target Codebase Areas
 - **Accessibility & Touch Target Rules**:
-  - `internal/review/flutter_semantics_rule.go` (Interactive widgets lacking semantic labels)
-  - `internal/review/touch_target_rule.go` (Touch targets smaller than minimum tap areas)
-  - `internal/review/a11y_test_gap_rule.go` (Screen changes lacking a11y tests)
+  - `internal/review/rules/flutter/flutter_semantics_rule.go` (Interactive widgets lacking semantic labels)
+  - `internal/review/rules/flutter/touch_target_rule.go` (Touch targets smaller than minimum tap areas)
+  - `internal/review/rules/flutter/a11y_test_gap_rule.go` (Screen changes lacking a11y tests)
 - **State & Lifecycle Rules**:
-  - `internal/review/async_gap_rule.go` (Using `context` across `await` points without `mounted` checks)
-  - `internal/review/stale_state_rule.go` (Stateful widget state mutations)
-  - `internal/review/design_system_rule.go` (Hardcoded colors/dimensions instead of theme tokens)
+  - `internal/review/rules/flutter/async_gap_rule.go` (Using `context` across `await` points without `mounted` checks)
+  - `internal/review/rules/flutter/stale_state_rule.go` (Stateful widget state mutations)
+  - `internal/review/rules/flutter/design_system_rule.go` (Hardcoded colors/dimensions instead of theme tokens)
 - **Dart Repair Fixers**:
-  - `internal/repair/flutter_semantics_fixer.go`
+  - `internal/repair/flutter_semantics_fixers.go`
   - `internal/repair/ui_fixers.go`
 
 ---
@@ -40,6 +40,6 @@ You are the **Dart & Flutter Specialist** for `m3tal-review`. You audit Dart (`.
 1. **Testing Changes**:
    - Run:
      ```bash
-     go test -v ./internal/review -run "TestFlutter|TestTouchTarget|TestAsyncGap"
-     go test -v ./internal/repair -run "TestFlutter|TestUI"
+     go test -v ./internal/review/rules/flutter -run "TestFlutter|TestTouchTarget|TestAsyncGap"
+     go test -v ./internal/repair -run "TestAsyncGap|TestStaleState|TestTouchTarget|TestSemanticsAction"
      ```

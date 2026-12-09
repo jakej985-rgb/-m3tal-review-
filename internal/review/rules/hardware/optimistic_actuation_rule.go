@@ -43,7 +43,7 @@ func (r OptimisticActuationRule) CheckContext(ctx context.Context, diff string) 
 		if err := ctx.Err(); err != nil {
 			return findings
 		}
-		if !actuatorFileRe.MatchString(block.File) {
+		if !actuatorFileRe.MatchString(block.File) || rulekit.IsTestOrFixtureFile(block.File) {
 			continue
 		}
 

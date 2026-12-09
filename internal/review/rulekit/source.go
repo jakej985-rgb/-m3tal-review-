@@ -51,7 +51,20 @@ func ReadRuleSource(repositoryRoot, file string, workingTree bool) ([]byte, erro
 	var data []byte
 	var err error
 	if workingTree {
-		data, err = os.ReadFile(filepath.Join(repositoryRoot, file))
+		target := filepath.Join(repositoryRoot, file)
+		resolvedTarget, rerr := filepath.EvalSymlinks(target)
+		if rerr != nil {
+			return nil, rerr
+		}
+		resolvedRoot, rerr := filepath.EvalSymlinks(repositoryRoot)
+		if rerr != nil {
+			return nil, rerr
+		}
+		rel, rerr := filepath.Rel(resolvedRoot, resolvedTarget)
+		if rerr != nil || !filepath.IsLocal(rel) {
+			return nil, os.ErrPermission
+		}
+		data, err = os.ReadFile(resolvedTarget)
 	} else {
 		data, err = git.StagedFileContent(repositoryRoot, file)
 	}

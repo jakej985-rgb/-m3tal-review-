@@ -156,9 +156,14 @@ func pluginFindingsForBlock(block rulekit.SourceBlock, code string, isPluginFile
 		}
 	}
 	// Credential variables injected into subprocess environments (raw text:
-	// the env var names are string literals that masking would blank).
+	// the env var names are string literals that masking would blank, so check
+	// that the start of the match is real unmasked Go code rather than a comment
+	// or regex/doc string literal).
 	for _, re := range []*regexp.Regexp{pluginEnvCredRe, pluginEnvCredAssignRe} {
 		for _, m := range re.FindAllStringIndex(block.Text, -1) {
+			if m[0] < len(code) && strings.TrimSpace(code[m[0]:min(m[1], min(m[0]+8, len(code)))]) == "" {
+				continue
+			}
 			emit(m[0], "medium", "medium", "Credential-bearing environment variables passed to plugin subprocess", "Pass only the minimum required credentials to plugins; prefer scoped, revocable tokens over primary API keys.")
 		}
 	}
@@ -380,8 +385,10 @@ type ResolvedPathRule struct {
 func (ResolvedPathRule) Name() string { return "resolved-path-write" }
 
 var (
-	resolvedPathRe = regexp.MustCompile(`filepath\.EvalSymlinks|os\.Readlink`)
-	pathWriteRe    = regexp.MustCompile(`os\.(?:Rename|WriteFile|Create|OpenFile|MkdirAll)\s*\(|ioutil\.WriteFile\s*\(`)
+	resolvedPathRe     = regexp.MustCompile(`filepath\.EvalSymlinks|os\.Readlink`)
+	pathWriteRe        = regexp.MustCompile(`os\.(?:Rename|WriteFile|Create|OpenFile|MkdirAll)\s*\(|ioutil\.WriteFile\s*\(`)
+	resolvedRevalidate = regexp.MustCompile(`\bfilepath\.(?:Rel|IsLocal)\s*\(|\bstrings\.HasPrefix\s*\(`)
+	goFuncDeclLineRe   = regexp.MustCompile(`^\s*func\b`)
 )
 
 func (r ResolvedPathRule) Check(diff string) []rulekit.Finding {
@@ -398,24 +405,63 @@ func (r ResolvedPathRule) CheckContext(ctx context.Context, diff string) []rulek
 			continue
 		}
 		code := string(rulekit.MaskNonCode(block.File, block.Text))
-		resolve := resolvedPathRe.FindStringIndex(code)
-		if resolve == nil || !pathWriteRe.MatchString(code) {
-			continue
+		for _, span := range splitGoFuncSpans(code) {
+			body := code[span[0]:span[1]]
+			resolve := resolvedPathRe.FindStringIndex(body)
+			if resolve == nil || !pathWriteRe.MatchString(body) {
+				continue
+			}
+			// If containment is re-validated after symlink resolution inside the
+			// same function, writes through the resolved path are guarded.
+			if resolvedRevalidate.MatchString(body[resolve[0]:]) {
+				continue
+			}
+			line := rulekit.LineAtOffset(block.FirstLine, code, span[0]+resolve[0])
+			if !block.AddedLines[line] {
+				continue
+			}
+			findings = append(findings, rulekit.Finding{
+				Category:    "security",
+				Rule:        "resolved-path-write",
+				Severity:    "medium",
+				Confidence:  "medium",
+				File:        block.File,
+				Line:        line,
+				Message:     "File resolves symlinks and performs file writes; containment checked before resolution may not cover the resolved target",
+				Remediation: "Re-validate containment (e.g. filepath.Rel against the allowed root) on the resolved path before writing, or refuse to follow symlinks for managed files.",
+			})
 		}
-		line := rulekit.LineAtOffset(block.FirstLine, code, resolve[0])
-		if !block.AddedLines[line] {
-			continue
-		}
-		findings = append(findings, rulekit.Finding{
-			Category:    "security",
-			Rule:        "resolved-path-write",
-			Severity:    "medium",
-			Confidence:  "medium",
-			File:        block.File,
-			Line:        line,
-			Message:     "File resolves symlinks and performs file writes; containment checked before resolution may not cover the resolved target",
-			Remediation: "Re-validate containment (e.g. filepath.Rel against the allowed root) on the resolved path before writing, or refuse to follow symlinks for managed files.",
-		})
 	}
 	return findings
+}
+
+func splitGoFuncSpans(code string) [][2]int {
+	lines := strings.Split(code, "\n")
+	var spans [][2]int
+	offset := 0
+	curStart := -1
+	braceDepth := 0
+	for _, line := range lines {
+		lineLen := len(line) + 1
+		if curStart == -1 && goFuncDeclLineRe.MatchString(line) && strings.Contains(line, "{") {
+			curStart = offset
+			braceDepth = 0
+		}
+		if curStart != -1 {
+			braceDepth += strings.Count(line, "{") - strings.Count(line, "}")
+			if braceDepth <= 0 {
+				end := offset + len(line)
+				spans = append(spans, [2]int{curStart, end})
+				curStart = -1
+			}
+		}
+		offset += lineLen
+	}
+	if curStart != -1 {
+		spans = append(spans, [2]int{curStart, len(code)})
+	}
+	if len(spans) == 0 {
+		return [][2]int{{0, len(code)}}
+	}
+	return spans
 }

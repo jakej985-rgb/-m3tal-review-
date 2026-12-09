@@ -65,25 +65,23 @@ func findTodo(fileDiff rulekit.FileDiff, line int, sourceText string, sourceLine
 		if !todoMarkdown.MatchString(text) {
 			return nil
 		}
-	} else if useSource {
-		matched := false
-		for _, marker := range markers {
-			offset := lineStartOffset(sourceLines, line) + marker[0]
-			if rulekit.OffsetInComment(fileDiff.Path, sourceText, offset) {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			return nil
-		}
 	} else {
-		// The file could not be read, so only the added line is available.
-		// rulekit.OffsetInComment on the single line still distinguishes comments
-		// from comment-like text inside string literals.
 		matched := false
 		for _, marker := range markers {
-			if rulekit.OffsetInComment(fileDiff.Path, text, marker[0]) {
+			if isGoTestRunPlaceholder(text, marker) {
+				continue
+			}
+			var inComment bool
+			if useSource {
+				offset := lineStartOffset(sourceLines, line) + marker[0]
+				inComment = rulekit.OffsetInComment(fileDiff.Path, sourceText, offset)
+			} else {
+				// The file could not be read, so only the added line is available.
+				// rulekit.OffsetInComment on the single line still distinguishes comments
+				// from comment-like text inside string literals.
+				inComment = rulekit.OffsetInComment(fileDiff.Path, text, marker[0])
+			}
+			if inComment {
 				matched = true
 				break
 			}
@@ -119,4 +117,12 @@ func isTodoFile(file string) bool {
 
 func isMarkdownFile(file string) bool {
 	return rulekit.ExtIs(strings.ToLower(path.Ext(file)), ".md", ".markdown", ".mdown", ".rst")
+}
+
+func isGoTestRunPlaceholder(lineText string, marker []int) bool {
+	if len(marker) < 2 || !strings.EqualFold(lineText[marker[0]:marker[1]], "XXX") {
+		return false
+	}
+	prefix := strings.TrimSpace(lineText[:marker[0]])
+	return strings.HasSuffix(prefix, "-run") || strings.HasSuffix(prefix, "-run=")
 }

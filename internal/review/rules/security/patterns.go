@@ -217,7 +217,7 @@ func patternRules(repositoryRoot string) []rulekit.Rule {
 			Severity:       "low",
 			Remediation:    "Use constant-time comparison (crypto/subtle ConstantTimeCompare or hmac.Equal in Go; hmac.compare_digest in Python; crypto.timingSafeEqual in Node.js).",
 			ExcludePattern: regexp.MustCompile(`(^|/)[^/]*_test\.go$`),
-			SkipLine:       regexp.MustCompile(`==\s*(?:""|''|nil\b|0\b)|!=\s*(?:""|''|nil\b|0\b)`),
+			SkipLine:       regexp.MustCompile(`==\s*(?:""|''|nil\b|0\b)|!=\s*(?:""|''|nil\b|0\b)|(?:^|[^a-zA-Z0-9_.])token\.[A-Z][A-Z0-9_]*\b`),
 			Patterns: []rulekit.LangPattern{
 				{Language: language.LanguagePython, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|api_?key|signature|mac|hash|digest)\w*\s*={2,3}\s*|={2,3}\s*(?:password|passwd|secret|token|api_?key|signature|mac|hash|digest)\w*\b)`), Message: "Possible timing-unsafe comparison of secret material"},
 				{Language: language.LanguageJavaScript, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*\s*===?\s*|===?\s*(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*\b)`), Message: "Possible timing-unsafe comparison of secret material"},
@@ -241,7 +241,6 @@ func patternRules(repositoryRoot string) []rulekit.Rule {
 			Runtime:     rt,
 			RuleName:    "insecure-permissions",
 			Severity:    "medium",
-			Raw:         true,
 			Remediation: "Avoid world-writable permissions; use least-privilege modes (0600/0640).",
 			Patterns: []rulekit.LangPattern{
 				{Language: language.LanguageGo, Pattern: regexp.MustCompile(`(?:Chmod|MkdirAll|OpenFile|WriteFile)\s*\([^)]{0,120}?(?:0?777|0?666|0777|0666)`), Message: "Overly permissive file mode"},

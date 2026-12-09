@@ -84,8 +84,7 @@ func (r AgentSpecRule) CheckContext(ctx context.Context, diff string) []rulekit.
 		// Read entire file if accessible for full context (frontmatter, cross-sections)
 		fullContent := ""
 		if r.RepositoryRoot != "" {
-			fullPath := filepath.Join(r.RepositoryRoot, filePath)
-			if data, err := os.ReadFile(fullPath); err == nil {
+			if data, err := rulekit.ReadRuleSource(r.RepositoryRoot, filePath, r.WorkingTree); err == nil {
 				fullContent = string(data)
 			}
 		}

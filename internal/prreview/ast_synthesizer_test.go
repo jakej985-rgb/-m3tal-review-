@@ -14,6 +14,9 @@ func TestClassifyTaxonomy(t *testing.T) {
 		{"api/v1/router.go", TaxonomyArchAndAPI},
 		{"internal/service/order.go", TaxonomyCoreLogic},
 		{"go.mod", TaxonomyDepsAndConfig},
+		{"README.md", TaxonomyDocs},
+		{"wiki/Plugin-Authoring.md", TaxonomyDocs},
+		{"authoring-guide.go", TaxonomyCoreLogic},
 		{"internal/service/order_test.go", TaxonomyTestsAndTooling},
 		{".github/workflows/ci.yml", TaxonomyTestsAndTooling},
 	}
@@ -22,6 +25,56 @@ func TestClassifyTaxonomy(t *testing.T) {
 		got := classifyTaxonomy(c.path)
 		if got != c.expected {
 			t.Errorf("classifyTaxonomy(%s) = %s, expected %s", c.path, got, c.expected)
+		}
+	}
+}
+
+func TestDocsAndLargeTestsStayLowRiskNoProseSymbols(t *testing.T) {
+	var largeTest strings.Builder
+	largeTest.WriteString("package foo\nimport \"testing\"\nfunc TestHuge(t *testing.T) {\n")
+	for i := 0; i < 320; i++ {
+		largeTest.WriteString("\t_ = 1\n")
+	}
+	largeTest.WriteString("}\n")
+
+	readme := "# HBA Monitor\n\ninterface enumerates adapters on Linux.\n"
+
+	var diffBuilder strings.Builder
+	diffBuilder.WriteString("diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1,0 +1,3 @@\n+# HBA Monitor\n+\n+interface enumerates adapters on Linux.\n")
+	diffBuilder.WriteString("diff --git a/foo_test.go b/foo_test.go\n--- a/foo_test.go\n+++ b/foo_test.go\n@@ -1,0 +1,324 @@\n")
+	for _, line := range strings.Split(strings.TrimSuffix(largeTest.String(), "\n"), "\n") {
+		diffBuilder.WriteString("+" + line + "\n")
+	}
+
+	files, err := ParseUnifiedDiff(diffBuilder.String())
+	if err != nil {
+		t.Fatalf("parse diff: %v", err)
+	}
+	synth := SynthesizeChanges(files, func(path string) ([]byte, error) {
+		if path == "README.md" {
+			return []byte(readme), nil
+		}
+		if path == "foo_test.go" {
+			return []byte(largeTest.String()), nil
+		}
+		return nil, nil
+	})
+	if len(synth.Files) != 2 {
+		t.Fatalf("expected 2 synthesized files, got %d", len(synth.Files))
+	}
+	for _, fs := range synth.Files {
+		if fs.Path == "README.md" {
+			if fs.Category != TaxonomyDocs || fs.Risk != "Low" {
+				t.Errorf("README.md expected Documentation/Low, got %s/%s", fs.Category, fs.Risk)
+			}
+			if len(fs.Symbols) != 0 {
+				t.Errorf("expected no symbols extracted from README.md prose, got %+v", fs.Symbols)
+			}
+		}
+		if fs.Path == "foo_test.go" {
+			if fs.Category != TaxonomyTestsAndTooling || fs.Risk != "Low" {
+				t.Errorf("foo_test.go expected Tests & Tooling/Low, got %s/%s", fs.Category, fs.Risk)
+			}
 		}
 	}
 }

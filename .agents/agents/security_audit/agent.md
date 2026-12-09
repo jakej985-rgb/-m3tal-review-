@@ -23,14 +23,14 @@ You are the **Security & Vulnerability Audit Specialist** for `m3tal-review`. Yo
 
 ## Scope & Target Codebase Areas
 - **Secret & Credential Detection**:
-  - `internal/review/entropy_rule.go` (Base64, Hex, Base58 entropy gates)
-  - `internal/review/secret_rule.go` (PEM keys, AWS, GitHub, Stripe, OpenAI tokens)
-  - `internal/review/credential_file_perm_rule.go`
+  - `internal/review/rules/security/entropy_rule.go` (Base64, Hex, Base58 entropy gates)
+  - `internal/review/rules/security/secret_rule.go` (PEM keys, AWS, GitHub, Stripe, OpenAI tokens)
+  - `internal/review/rules/security/credential_file_perm_rule.go`
 - **Injection & Web Vulnerabilities**:
-  - `internal/review/sqli_rule.go`, `traversal_rule.go`, `xss_rule.go`
-  - `internal/review/taint_rule.go`
+  - `internal/review/rules/security/sqli_rule.go`, `traversal_rule.go`, `xss_rule.go`
+  - `internal/review/rules/security/taint_rule.go`
 - **Supply-Chain & OSV Scanning**:
-  - `internal/deps/`, `internal/experimental/ecosystem/`
+  - `internal/deps/`
 - **Threat Model**:
   - `docs/threat-model.md`
 
@@ -40,7 +40,7 @@ You are the **Security & Vulnerability Audit Specialist** for `m3tal-review`. Yo
 1. **Testing Changes**:
    - Run:
      ```bash
-     go test -v ./internal/review -run "TestEntropy|TestSecret|TestTaint|TestSQLi"
+     go test -v ./internal/review/rules/security -run "TestEntropy|TestSecret|TestTaint|TestSQLi"
      ```
 2. **Zero False-Positive Discipline**:
    - Calibrate entropy gates and length filters strictly so test fixtures and mock data do not trigger false alerts.

@@ -111,3 +111,65 @@ func TestParsePRReviewOptionsSemanticAndApps(t *testing.T) {
 		t.Fatalf("expected NoSemantic=true, got %+v", opts2)
 	}
 }
+
+func TestGetUnifiedDiffUsesMergeBase(t *testing.T) {
+	repoDir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Tester")
+	runGit("config", "user.email", "tester@example.com")
+
+	if err := os.WriteFile(filepath.Join(repoDir, "shared.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "shared.txt")
+	runGit("commit", "-m", "init")
+
+	// Branch off main, then advance main with an unrelated file.
+	runGit("checkout", "-b", "feat")
+	if err := os.WriteFile(filepath.Join(repoDir, "feat.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "feat.go")
+	runGit("commit", "-m", "feat commit")
+
+	runGit("checkout", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "upstream.yml"), []byte("added-on-main: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "upstream.yml")
+	runGit("commit", "-m", "main advance")
+
+	runGit("checkout", "feat")
+	diff, err := getUnifiedDiff(repoDir, "main")
+	if err != nil {
+		t.Fatalf("getUnifiedDiff failed: %v", err)
+	}
+	if !strings.Contains(diff, "feat.go") {
+		t.Fatalf("expected feat.go in diff, got:\n%s", diff)
+	}
+	if strings.Contains(diff, "upstream.yml") {
+		t.Fatalf("expected diff against merge-base to exclude upstream.yml from main, got:\n%s", diff)
+	}
+}
+
+func TestIsSafeGitRefAndRejectsFlagLikeBaseRef(t *testing.T) {
+	if isSafeGitRef("") || isSafeGitRef("--output=evil") || isSafeGitRef("-n") || isSafeGitRef("a..b") || isSafeGitRef("main branch") {
+		t.Fatal("expected unsafe git refs to be rejected")
+	}
+	if !isSafeGitRef("main") || !isSafeGitRef("origin/release-1.0") || !isSafeGitRef("HEAD~1") {
+		t.Fatal("expected standard git refs to be accepted")
+	}
+	if _, err := getUnifiedDiff(t.TempDir(), "--output=/tmp/should-fail"); err == nil {
+		t.Fatal("expected getUnifiedDiff to reject flag-like baseRef")
+	}
+}

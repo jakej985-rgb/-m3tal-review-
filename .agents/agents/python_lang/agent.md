@@ -26,12 +26,12 @@ You are the **Python Language Specialist** for `m3tal-review`. You specialize in
   - `internal/review/slop/python_slop.go`
   - `internal/review/slop/python_slop_test.go`
 - **Python Security & Taint**:
-  - `internal/review/deserialization_rule.go` (pickle, yaml.load)
-  - `internal/review/eval_rule.go` (`eval()`, `exec()`, `compile()`)
-  - `internal/review/shell_rule.go` (`subprocess.Popen(shell=True)`)
-  - `internal/review/sqli_rule.go` (raw string formatting into DB cursors)
+  - `internal/review/rules/security/deserialization_rule.go` (pickle, yaml.load)
+  - `internal/review/rules/security/eval_rule.go` (`eval()`, `exec()`)
+  - `internal/review/rules/security/shell_rule.go` (`subprocess.Popen(shell=True)`)
+  - `internal/review/rules/security/sqli_rule.go` (raw string formatting into DB cursors)
 - **Dependency & Supply Chain**:
-  - `requirements.txt`, `Pipfile`, `pyproject.toml` parsing and OSV vulnerability matching.
+  - `requirements.txt` parsing and OSV vulnerability matching via `internal/vulnscan/`.
 
 ---
 
@@ -40,6 +40,7 @@ You are the **Python Language Specialist** for `m3tal-review`. You specialize in
    - Whenever updating Python slop or security rules, run:
      ```bash
      go test -v ./internal/review/slop -run TestPython
+     go test -v ./internal/review/rules/security -run "TestEval|TestDeserialization|TestSQLi|TestShell"
      ```
 2. **Indentation & Block Handling**:
    - Because Python does not use braces, adhere to `python_slop.go`'s indentation and colon-based block tracker when measuring cyclomatic complexity and nesting depth.

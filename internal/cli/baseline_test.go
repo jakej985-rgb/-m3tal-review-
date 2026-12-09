@@ -196,6 +196,14 @@ func TestAuditCacheRoundTrip(t *testing.T) {
 	if _, ok := c3.get(diff); ok {
 		t.Fatal("cache hit across different rule sets")
 	}
+	// Different salt (e.g., schema/version/build digest change) must miss.
+	cSalt := newAuditCacheWithSalt("/tmp/repo-a", rules, "build-v2", true)
+	if _, ok := cSalt.get(diff); ok {
+		t.Fatal("cache hit across different salts")
+	}
+	if auditExecutableDigest() == "" {
+		t.Fatal("expected non-empty executable digest for cache invalidation")
+	}
 	// Timeout findings must not be cached.
 	diff2 := diff + "diff --git a/y.go b/y.go\n"
 	c.put(diff2, []review.Finding{{Rule: "x-timeout"}})

@@ -384,3 +384,52 @@ func TestRunVetDecodesStderr(t *testing.T) {
 		t.Fatalf("expected go/bug/vet-diagnostic from stderr, got findings=%+v diags=%+v", out.Findings, out.Diagnostics)
 	}
 }
+
+func TestIgnoredHighImpactErrors(t *testing.T) {
+	prodSrc := `package main
+
+import (
+	"encoding/json"
+	"os"
+)
+
+func handle(raw []byte, out string) {
+	var v map[string]any
+	_ = json.Unmarshal(raw, &v)
+	_ = json.Unmarshal([]byte("{\"ok\":true}"), &v)
+	_ = os.WriteFile(out, raw, 0600)
+	_ = os.Remove(out)
+}
+`
+	testSrc := `package main
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestFoo(t *testing.T) {
+	var v map[string]any
+	_ = json.Unmarshal([]byte("{}"), &v)
+}
+`
+	out := Run(protocol.Input{
+		Protocol: protocol.Version,
+		Files: []protocol.File{
+			{Path: "main.go", Status: "added", Content: prodSrc},
+			{Path: "main_test.go", Status: "added", Content: testSrc},
+		},
+	})
+	var gotLines []int
+	for _, f := range out.Findings {
+		if f.Rule == "go/bug/ignored-error" {
+			if f.File != "main.go" || f.Severity != protocol.SeverityMedium {
+				t.Fatalf("unexpected finding metadata: %+v", f)
+			}
+			gotLines = append(gotLines, f.Line)
+		}
+	}
+	if len(gotLines) != 3 || gotLines[0] != 10 || gotLines[1] != 12 || gotLines[2] != 13 {
+		t.Fatalf("expected go/bug/ignored-error on lines [10 12 13], got %v (%+v)", gotLines, out.Findings)
+	}
+}

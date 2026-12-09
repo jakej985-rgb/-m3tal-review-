@@ -147,3 +147,46 @@ func TestAttackPathSuite(t *testing.T) {
 		checkDepthTruncation(t, analyzer)
 	})
 }
+
+func TestAttackPathIgnoresInfrastructureParamsAndHeaderSet(t *testing.T) {
+	src := `package main
+
+import (
+	"context"
+	"net/http"
+	"os/exec"
+)
+
+func ServeDashboard(ctx context.Context, w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = exec.CommandContext(ctx, "gh", "status")
+}
+
+func DirectHTTPHandler(w http.ResponseWriter, targetURL string) {
+	_, _ = http.Get(targetURL)
+}
+`
+	prog := loadProgram(t, map[string]string{
+		"go.mod":  "module testmod\n\ngo 1.22\n",
+		"main.go": src,
+	})
+	a := NewAnalyzer(prog, Options{})
+	a.Analyze(context.Background())
+
+	paths, _, err := FindAttackPaths(context.Background(), a, AttackPathOptions{})
+	if err != nil {
+		t.Fatalf("FindAttackPaths error: %v", err)
+	}
+	foundRealSSRF := false
+	for _, p := range paths {
+		if strings.Contains(p.Source.Detail, "ServeDashboard") {
+			t.Fatalf("unexpected attack path from context/ResponseWriter in ServeDashboard: %+v", p)
+		}
+		if strings.Contains(p.Source.Detail, "DirectHTTPHandler") && p.RuleID == "flow-ssrf" {
+			foundRealSSRF = true
+		}
+	}
+	if !foundRealSSRF {
+		t.Fatal("expected DirectHTTPHandler(targetURL) -> http.Get to still report flow-ssrf")
+	}
+}

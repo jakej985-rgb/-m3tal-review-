@@ -98,6 +98,15 @@ func (s *Sandbox) ApplyProposal(p *Proposal) error {
 
 // RepairedDiff returns the diff in the sandbox for targetFile against baseline.
 func (s *Sandbox) RepairedDiff(targetFile string) (string, error) {
+	if err := ValidateTargetFilePath(s.TempDir, targetFile); err != nil {
+		return "", fmt.Errorf("invalid target file %q for sandbox: %w", targetFile, err)
+	}
+	if s.RepoRoot != "" {
+		if err := ValidateTargetFilePath(s.RepoRoot, targetFile); err != nil {
+			return "", fmt.Errorf("invalid target file %q for repository: %w", targetFile, err)
+		}
+	}
+
 	// Try git diff inside sandbox
 	cmd := exec.Command("git", "-c", "core.fsmonitor=false", "-C", s.TempDir, "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", targetFile)
 	out, err := cmd.CombinedOutput()
@@ -106,11 +115,8 @@ func (s *Sandbox) RepairedDiff(targetFile string) (string, error) {
 	}
 
 	// Fallback: compare against file in RepoRoot
-	origPath := filepath.Join(s.RepoRoot, targetFile)
-	repairedPath := filepath.Join(s.TempDir, targetFile)
-
-	origBytes, _ := os.ReadFile(origPath)
-	repairedBytes, err := os.ReadFile(repairedPath)
+	origBytes, _ := ReadContainedFile(s.RepoRoot, targetFile)
+	repairedBytes, err := ReadContainedFile(s.TempDir, targetFile)
 	if err != nil {
 		return "", fmt.Errorf("read repaired file in sandbox: %w", err)
 	}

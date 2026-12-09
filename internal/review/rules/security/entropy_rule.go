@@ -61,7 +61,30 @@ var (
 		`|'([^'\r\n\\]{16,512})'` +
 		"|`([^`\r\n\\\\]{16,512})`" +
 		`|(?m)(?:^|[ \t]+)(?:export[ \t]+)?[A-Za-z0-9_.-]+[ \t]*[:=][ \t]*([^\s"'\r\n;]{16,512})`)
+
+	// embeddedEnvAssignmentRe matches KEY=VALUE strings inside quotes (e.g. "GF_SECURITY_ADMIN_PASSWORD=admin"),
+	// excluding Base64 trailing '=' / '==' padding.
+	embeddedEnvAssignmentRe = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_.-]*)=(.+)$`)
 )
+
+func unwrapEmbeddedEnvValue(token string) string {
+	m := embeddedEnvAssignmentRe.FindStringSubmatch(token)
+	if len(m) != 3 {
+		return token
+	}
+	key, val := m[1], m[2]
+	if strings.HasPrefix(val, "=") {
+		return token
+	}
+	isEnvKey := strings.ContainsAny(key, "_.-") || key == strings.ToUpper(key) ||
+		strings.EqualFold(key, "password") || strings.EqualFold(key, "passwd") ||
+		strings.EqualFold(key, "secret") || strings.EqualFold(key, "token") ||
+		strings.EqualFold(key, "api_key") || strings.EqualFold(key, "apikey")
+	if !isEnvKey {
+		return token
+	}
+	return val
+}
 
 var entropyPlaceholderWords = []string{
 	"example", "sample", "dummy", "fake", "test", "your_", "changeme",
@@ -296,11 +319,12 @@ func (r EntropyRule) CheckContext(ctx context.Context, diff string) []rulekit.Fi
 
 			matches := candidateStringPattern.FindAllStringSubmatchIndex(lineText, -1)
 			for _, match := range matches {
-				var tokenStart, tokenEnd int
+				var tokenStart, tokenEnd, matchedGroup int
 				for i := 1; i <= 4; i++ {
 					if match[i*2] >= 0 && match[i*2+1] > match[i*2] {
 						tokenStart = match[i*2]
 						tokenEnd = match[i*2+1]
+						matchedGroup = i
 						break
 					}
 				}
@@ -313,6 +337,9 @@ func (r EntropyRule) CheckContext(ctx context.Context, diff string) []rulekit.Fi
 				}
 
 				token := lineText[tokenStart:tokenEnd]
+				if matchedGroup <= 3 {
+					token = unwrapEmbeddedEnvValue(token)
+				}
 				if len(token) < 20 && !(len(token) >= 16 && hasSecretContext) {
 					continue
 				}

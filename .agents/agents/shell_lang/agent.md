@@ -23,10 +23,10 @@ You are the **Shell & CI Script Specialist** for `m3tal-review`. You audit Shell
 
 ## Scope & Target Codebase Areas
 - **Shell & Actions Rules**:
-  - `internal/review/shell_rule.go` (`curl | sh`, pipe-to-shell)
-  - `internal/review/actions_injection_rule.go` (`github.event.issue.title` or `${{ github.head_ref }}` directly evaluated in `run:` scripts)
-  - `internal/review/permissions_rule.go` (Overly broad `permissions: write-all`)
-  - `internal/review/slsa_provenance_rule.go` (Unpinned third-party actions)
+  - `internal/review/rules/security/shell_rule.go` (`curl | sh`, pipe-to-shell)
+  - `internal/review/rules/ci/actions_injection_rule.go` (`github.event.issue.title` or `${{ github.head_ref }}` directly evaluated in `run:` scripts)
+  - `internal/review/rules/ci/patterns.go` (Overly broad `permissions: write-all`; unpinned third-party actions)
+  - `internal/review/rules/ci/slsa_provenance.go` (SLSA provenance schema)
 
 ---
 
@@ -34,5 +34,5 @@ You are the **Shell & CI Script Specialist** for `m3tal-review`. You audit Shell
 1. **Testing Changes**:
    - Run:
      ```bash
-     go test -v ./internal/review -run "TestShell|TestActions"
+     go test -v ./internal/review ./internal/review/rules/security ./internal/review/rules/ci -run "TestShell|TestActions|TestUnpinned|TestSLSA"
      ```

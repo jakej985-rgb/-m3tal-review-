@@ -40,7 +40,7 @@ func (r TransportHandleChurnRule) CheckContext(ctx context.Context, diff string)
 		if err := ctx.Err(); err != nil {
 			return findings
 		}
-		if !transportDriverFileRe.MatchString(block.File) {
+		if !transportDriverFileRe.MatchString(block.File) || rulekit.IsTestOrFixtureFile(block.File) {
 			continue
 		}
 

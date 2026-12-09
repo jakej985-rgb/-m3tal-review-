@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -312,6 +313,11 @@ func RunPipeline(cfg RunnerConfig) error {
 		fmt.Fprintf(os.Stderr, "Warning: failed to append to history log (report was successfully saved to %s): %s\n", displayText(reportPath), displayText(err.Error()))
 	}
 
+	var summaryOut io.Writer = os.Stdout
+	if cfg.Format != "" && cfg.Format != "text" {
+		summaryOut = os.Stderr
+	}
+
 	// External integrations run only after the local report and history
 	// are durable: an integration failure must not lose the review
 	// result (previously these ran before persistence).
@@ -319,38 +325,38 @@ func RunPipeline(cfg RunnerConfig) error {
 		if err := postCheckRun(findings, cfg.CheckRunSHA); err != nil {
 			return fmt.Errorf("post check run: %w", err)
 		}
-		fmt.Println("Check run posted.")
+		fmt.Fprintln(summaryOut, "Check run posted.")
 	}
 
 	if cfg.PRComment {
 		if err := postPRComment(cfg.RepositoryRoot, findings); err != nil {
 			return fmt.Errorf("post pr comment: %w", err)
 		}
-		fmt.Println("PR comment posted.")
+		fmt.Fprintln(summaryOut, "PR comment posted.")
 	}
 	if cfg.Progress != nil {
 		cfg.Progress.Done("Analysis pipeline complete")
 	}
 
-	fmt.Println(displayText(report.Summary))
-	fmt.Println("Scope:", cfg.Scope)
-	fmt.Println("Profile:", cfg.Profile)
+	fmt.Fprintln(summaryOut, displayText(report.Summary))
+	fmt.Fprintln(summaryOut, "Scope:", cfg.Scope)
+	fmt.Fprintln(summaryOut, "Profile:", cfg.Profile)
 	if report.Grade != nil {
-		fmt.Printf("Grade: %s (%d/100)\n", report.Grade.Grade, report.Grade.Score)
+		fmt.Fprintf(summaryOut, "Grade: %s (%d/100)\n", report.Grade.Grade, report.Grade.Score)
 	}
-	printFindingChanges(report.FindingChanges)
-	printCheckResults(report.Checks)
+	writeFindingChanges(summaryOut, report.FindingChanges)
+	writeCheckResults(summaryOut, report.Checks)
 	if cfg.Scope == "working-tree" {
-		fmt.Printf("Scan limits: %d files, %d bytes; ignored files included: %t\n", cfg.MaxFiles, cfg.MaxBytes, cfg.IncludeIgnored)
+		fmt.Fprintf(summaryOut, "Scan limits: %d files, %d bytes; ignored files included: %t\n", cfg.MaxFiles, cfg.MaxBytes, cfg.IncludeIgnored)
 	}
-	fmt.Println("Security checks are heuristic; see README for coverage and limitations.")
-	fmt.Println("Run ID:", displayText(cfg.RunID))
-	fmt.Println("Report:", displayText(reportPath))
+	fmt.Fprintln(summaryOut, "Security checks are heuristic; see README for coverage and limitations.")
+	fmt.Fprintln(summaryOut, "Run ID:", displayText(cfg.RunID))
+	fmt.Fprintln(summaryOut, "Report:", displayText(reportPath))
 
 	if cfg.Scope == "staged" && len(report.UnanalyzedFiles) > 0 {
-		fmt.Println("Not fully analyzed (binary, unsupported source language, submodule, or file-mode changes):")
+		fmt.Fprintln(summaryOut, "Not fully analyzed (binary, unsupported source language, submodule, or file-mode changes):")
 		for _, file := range report.UnanalyzedFiles {
-			fmt.Println("  ", displayText(file))
+			fmt.Fprintln(summaryOut, "  ", displayText(file))
 		}
 	}
 
@@ -417,9 +423,9 @@ func RunPipeline(cfg RunnerConfig) error {
 	}
 
 	if cfg.Scope == "working-tree" && len(report.UnanalyzedFiles) > 0 && cfg.FailOn == "" {
-		fmt.Println("Unanalyzed files:")
+		fmt.Fprintln(summaryOut, "Unanalyzed files:")
 		for _, file := range report.UnanalyzedFiles {
-			fmt.Println("  ", displayText(file))
+			fmt.Fprintln(summaryOut, "  ", displayText(file))
 		}
 	}
 

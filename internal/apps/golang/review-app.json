@@ -11,6 +11,7 @@
     "go/bug/waitgroup-add-in-goroutine",
     "go/bug/unchecked-type-assert",
     "go/bug/typed-nil-error",
+    "go/bug/ignored-error",
     "go/bug/vet-diagnostic",
     "go/security/tls-insecure-skip-verify",
     "go/security/exec-command-var",

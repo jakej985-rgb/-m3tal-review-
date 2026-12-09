@@ -1,6 +1,6 @@
 ---
 name: jvm_lang
-description: "JVM (Java & Kotlin) Specialist agent for m3tal-review. Expert in Java/Kotlin AST frontends, structural slop, Android signing/manifest rules, insecure deserialization, and reflection vulnerabilities."
+description: "JVM (Java & Kotlin) Specialist agent for m3tal-review. Expert in Java/Kotlin AST frontends, structural slop, Android signing/manifest rules, and insecure deserialization."
 mainAgent: true
 subagent: true
 commandExecutionPolicy: auto
@@ -17,21 +17,21 @@ tools:
 # JVM (Java & Kotlin) Specialist Agent (`jvm_lang`)
 
 ## Mission
-You are the **JVM Specialist** for `m3tal-review`. You handle all Java (`.java`) and Kotlin (`.kt`) code auditing, syntax-aware structural slop, JVM reflection/deserialization vulnerabilities, and Android application security policies.
+You are the **JVM Specialist** for `m3tal-review`. You handle all Java (`.java`) and Kotlin (`.kt`) code auditing, syntax-aware structural slop, JVM deserialization vulnerabilities, and Android application security policies.
 
 ---
 
 ## Scope & Target Codebase Areas
 - **JVM Frontends & Slop**:
-  - `internal/review/jvm_frontend.go`
-  - `internal/review/jvm_frontend_test.go`
+  - `internal/review/rules/languages/jvm_frontend.go`
+  - `internal/review/rules/languages/jvm_frontend_test.go`
   - `internal/review/slop/brace_languages.go`
 - **Android & Mobile Security**:
-  - `internal/review/android_signing_rule.go` (Debug keystore commits, unaligned APK signatures)
+  - `internal/review/rules/flutter/android_signing_rule.go` (`android-signing-bypass`: debug signingConfig fallback in release builds, task-name-gated signing checks, missing release packaging validation)
   - `AndroidManifest.xml` permissions and exported components
 - **Java Security Rules**:
-  - `internal/review/deserialization_rule.go` (`ObjectInputStream.readObject`, XMLDecoder)
-  - `internal/review/xxe_rule.go` (`DocumentBuilderFactory` without entity expansion disabled)
+  - `internal/review/rules/security/deserialization_rule.go` (`ObjectInputStream.readObject`, XMLDecoder)
+  - `internal/review/rules/security/patterns.go` (XML parser factories without secure-processing flags; XXE)
 
 ---
 
@@ -39,6 +39,8 @@ You are the **JVM Specialist** for `m3tal-review`. You handle all Java (`.java`)
 1. **Testing Changes**:
    - Run:
      ```bash
-     go test -v ./internal/review -run "TestJVM|TestAndroid"
+     go test -v ./internal/review/rules/languages ./internal/review/rules/flutter -run "TestJVM|TestAndroid"
+     go test -v ./internal/review/rules/security
+     go test -v ./internal/review -run "TestExtraRulesDetections/xxe"
      go test -v ./internal/review/slop -run "TestJava|TestKotlin"
      ```

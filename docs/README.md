@@ -30,9 +30,18 @@ Entry point for `m3tal-review` documentation. Start with
 | [threat-model.md](threat-model.md) | Security guarantees and non-goals. |
 | [typestate.md](typestate.md) | Typestate specifications and single-use resources. |
 
+## Planning and inventory
+
+| Document | Contents |
+| :--- | :--- |
+| [MASTER_PLAN.md](MASTER_PLAN.md) | Multi-stage orchestrator and language-app plan. |
+| [analyzer-ownership-inventory.md](analyzer-ownership-inventory.md) | Phase 8.1 rule ownership, overlaps, and test-evidence inventory. |
+| [MULTILINGUAL_ROADMAP.md](MULTILINGUAL_ROADMAP.md) | Detection, planning, and analyzer migration roadmap. |
+| [ARCHITECTURE_INVENTORY.md](ARCHITECTURE_INVENTORY.md) | Phase 0 package inventory and migration targets (historical snapshot). |
+
 ## Experimental
 
 [docs/experimental/](experimental/) describes subsystems that are implemented
 and tested but not wired into the CLI. Their code lives in
 `internal/experimental/`; see the [package README](../internal/experimental/README.md)
-for status and known duplication with shipped behavior.
+for status and integration targets.

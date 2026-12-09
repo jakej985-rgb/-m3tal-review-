@@ -993,5 +993,128 @@ func TestNewRulesDetections(t *testing.T) {
 		if !hasFinding(r.Check(extraDiff("main.go", ifInitElseCode)), "filepath-containment-bypass") {
 			t.Errorf("expected filepath-containment-bypass to flag join when if initializer shadows package constant inside else branch")
 		}
+
+		// Safe: compound segment name+".yaml" guarded by early-return validator
+		validNameCompoundCode := "package main\nfunc save(root, name string) ([]byte, error) {\n\tif !validStackName(name) {\n\t\treturn nil, errors.New(\"invalid stack name\")\n\t}\n\tfilePath := filepath.Join(root, name+\".yaml\")\n\treturn os.ReadFile(filePath)\n}\n"
+		if hasFinding(r.Check(extraDiff("main.go", validNameCompoundCode)), "filepath-containment-bypass") {
+			t.Errorf("expected filepath-containment-bypass to recognize validStackName guard on compound segment")
+		}
+
+		// Vulnerable: compound segment name+".yaml" without validation
+		unguardedCompoundCode := "package main\nfunc save(root, name string) ([]byte, error) {\n\tfilePath := filepath.Join(root, name+\".yaml\")\n\treturn os.ReadFile(filePath)\n}\n"
+		if !hasFinding(r.Check(extraDiff("main.go", unguardedCompoundCode)), "filepath-containment-bypass") {
+			t.Errorf("expected filepath-containment-bypass to flag unguarded compound segment")
+		}
+	})
+}
+
+func TestSelfAuditFalsePositiveRegressions(t *testing.T) {
+	defaultRuleByName := func(t *testing.T, name string) Rule {
+		t.Helper()
+		for _, r := range DefaultRules("/tmp/nonexistent-root") {
+			if r.Name() == name {
+				return r
+			}
+		}
+		t.Fatalf("missing default rule %q", name)
+		return nil
+	}
+
+	t.Run("timing-unsafe-compare ignores go/token enum constants", func(t *testing.T) {
+		r := defaultRuleByName(t, "timing-unsafe-compare")
+		safe := "package main\nimport \"go/token\"\nfunc f(tok token.Token, op token.Token) bool {\n\treturn tok == token.EOF || op == token.EQL\n}\n"
+		if hasFinding(r.Check(extraDiff("parser.go", safe)), "timing-unsafe-compare") {
+			t.Fatal("expected timing-unsafe-compare not to flag go/token enum comparisons")
+		}
+		unsafe := "package main\nfunc check(secretToken, provided string) bool {\n\treturn secretToken == provided\n}\n"
+		if !hasFinding(r.Check(extraDiff("auth.go", unsafe)), "timing-unsafe-compare") {
+			t.Fatal("expected timing-unsafe-compare to still flag secretToken equality comparisons")
+		}
+	})
+
+	t.Run("insecure-permissions ignores string doc examples", func(t *testing.T) {
+		r := defaultRuleByName(t, "insecure-permissions")
+		safe := "package main\nvar ex = `os.Chmod(\"config.json\", 0777)`\n"
+		if hasFinding(r.Check(extraDiff("docs_rules.go", safe)), "insecure-permissions") {
+			t.Fatal("expected insecure-permissions not to flag documentation string literals")
+		}
+		unsafe := "package main\nimport \"os\"\nfunc f(p string) error { return os.Chmod(p, 0777) }\n"
+		if !hasFinding(r.Check(extraDiff("perm.go", unsafe)), "insecure-permissions") {
+			t.Fatal("expected insecure-permissions to still flag os.Chmod(..., 0777)")
+		}
+	})
+
+	t.Run("plugin-trust ignores masked regex and comments in rule definitions", func(t *testing.T) {
+		r := defaultRuleByName(t, "plugin-trust")
+		safe := "package security\nimport \"regexp\"\n// cmd.Env = append(baseEnv(), \"M3TAL_API_KEY=\"+key)\nvar re = regexp.MustCompile(`\\w+\\.Env\\s*=\\s*\"M3TAL_API_KEY\"`)\n"
+		if hasFinding(r.Check(extraDiff("rules.go", safe)), "plugin-trust") {
+			t.Fatal("expected plugin-trust not to flag comments or regex string literals")
+		}
+		unsafe := "package main\nimport \"os/exec\"\nfunc run(key string) {\n\tcmd := exec.Command(\"plugin\")\n\tcmd.Env = append(baseEnv(), \"M3TAL_API_KEY=\"+key)\n}\n"
+		if !hasFinding(r.Check(extraDiff("runner.go", unsafe)), "plugin-trust") {
+			t.Fatal("expected plugin-trust to still flag credential env assignment")
+		}
+	})
+
+	t.Run("resolved-path-write scopes per function and honors revalidation", func(t *testing.T) {
+		r := defaultRuleByName(t, "resolved-path-write")
+		separateFuncs := "package main\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc isEscape(p, root string) bool {\n\t_, err := os.Readlink(p)\n\treturn err != nil\n}\nfunc save(p string) error {\n\treturn os.WriteFile(p, []byte(\"ok\"), 0o600)\n}\n"
+		if hasFinding(r.Check(extraDiff("sandbox.go", separateFuncs)), "resolved-path-write") {
+			t.Fatal("expected resolved-path-write not to correlate Readlink and WriteFile across separate functions")
+		}
+		revalidated := "package main\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc apply(root, rel string) error {\n\tp := filepath.Join(root, rel)\n\tres, err := filepath.EvalSymlinks(p)\n\tif err != nil { return err }\n\tr, err := filepath.Rel(root, res)\n\tif err != nil || !filepath.IsLocal(r) { return os.ErrPermission }\n\treturn os.WriteFile(res, []byte(\"ok\"), 0o600)\n}\n"
+		if hasFinding(r.Check(extraDiff("patch.go", revalidated)), "resolved-path-write") {
+			t.Fatal("expected resolved-path-write to accept EvalSymlinks followed by filepath.Rel/IsLocal containment check")
+		}
+	})
+
+	t.Run("filepath-containment-bypass recognizes ValidateTargetFilePath, const slices, and symlink-checked ReadDir", func(t *testing.T) {
+		r := defaultRuleByName(t, "filepath-containment-bypass")
+		withValidator := "package main\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc apply(root, file string) ([]byte, error) {\n\tif err := ValidateTargetFilePath(root, file); err != nil {\n\t\treturn nil, err\n\t}\n\tp := filepath.Join(root, file)\n\treturn os.ReadFile(p)\n}\n"
+		if hasFinding(r.Check(extraDiff("engine.go", withValidator)), "filepath-containment-bypass") {
+			t.Fatal("expected filepath-containment-bypass to recognize ValidateTargetFilePath guard")
+		}
+		constSlice := "package main\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc findDocs(root string) []byte {\n\tcandidates := []string{\"design_system\", \"docs/design\"}\n\tfor _, dirName := range candidates {\n\t\tp := filepath.Join(root, dirName)\n\t\tif data, err := os.ReadFile(p); err == nil {\n\t\t\treturn data\n\t\t}\n\t}\n\treturn nil\n}\n"
+		if hasFinding(r.Check(extraDiff("docs.go", constSlice)), "filepath-containment-bypass") {
+			t.Fatal("expected filepath-containment-bypass to recognize constant string slice loops")
+		}
+		readDirLoop := "package main\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc walk(dir string) {\n\tentries, err := os.ReadDir(dir)\n\tif err != nil { return }\n\tfor _, e := range entries {\n\t\tname := e.Name()\n\t\tp := filepath.Join(dir, name)\n\t\tinfo, err := e.Info()\n\t\tif err != nil || info.Mode()&os.ModeSymlink != 0 { continue }\n\t\t_, _ = os.ReadFile(p)\n\t}\n}\n"
+		if hasFinding(r.Check(extraDiff("scan.go", readDirLoop)), "filepath-containment-bypass") {
+			t.Fatal("expected filepath-containment-bypass to recognize symlink-guarded os.ReadDir entry names")
+		}
+	})
+
+	t.Run("todo-marker ignores go test -run XXX idiom", func(t *testing.T) {
+		r := defaultRuleByName(t, "todo-marker")
+		benchComment := "package bench\n// go test ./internal/benchmark/ -run XXX -bench BenchmarkAudit\nfunc BenchmarkAudit() {}\n"
+		if hasFinding(r.Check(extraDiff("bench_test.go", benchComment)), "todo-marker") {
+			t.Fatal("expected todo-marker not to flag -run XXX benchmark filter comment")
+		}
+		realTodo := "package bench\n// TODO: clean up benchmark\nfunc f() {}\n"
+		if !hasFinding(r.Check(extraDiff("bench.go", realTodo)), "todo-marker") {
+			t.Fatal("expected todo-marker to still flag TODO comments")
+		}
+	})
+
+	t.Run("hardware and flutter rules ignore go unit test fixtures", func(t *testing.T) {
+		for _, ruleName := range []string{"optimistic-actuation-safety", "asymmetric-storage-wrapper", "hardware-disconnect-safe-state", "transport-handle-identity-churn", "stale-state-invalidation"} {
+			r := defaultRuleByName(t, ruleName)
+			fixture := "package test\nconst s = `testWidgets('LessonScreen fetches rebuild', (t) async { await tester.pumpWidget(LessonScreen(id: '1')); }); _telemetry = _telemetry.copyWith(laser: false); _write('off'); if (_prefs != null) {} _handles.clear(); _nextId++; _closePort();`\n"
+			if hasFinding(r.Check(extraDiff("internal/review/rules/hardware/hardware_rule_test.go", fixture)), ruleName) {
+				t.Fatalf("expected %s not to fire on _test.go fixture file", ruleName)
+			}
+		}
+	})
+
+	t.Run("code-slop ignores long lines in markdown docs", func(t *testing.T) {
+		r := defaultRuleByName(t, "code-slop")
+		longLine := strings.Repeat("a", 150) + "\n"
+		if hasFinding(r.Check(extraDiff("docs/guide.md", longLine)), "code-slop") {
+			t.Fatal("expected code-slop not to flag >120 char lines in markdown files")
+		}
+		longGoLine := "package main\nvar msg = \"" + strings.Repeat("a", 130) + "\"\n"
+		if !hasFinding(r.Check(extraDiff("main.go", longGoLine)), "code-slop") {
+			t.Fatal("expected code-slop to still flag >120 char lines in Go files")
+		}
 	})
 }

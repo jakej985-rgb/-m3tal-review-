@@ -285,3 +285,34 @@ func TestValidatePatch(t *testing.T) {
 		})
 	}
 }
+
+func TestReadContainedFileAndRepairedDiffContainment(t *testing.T) {
+	parentDir := t.TempDir()
+	outsideFile := filepath.Join(parentDir, "secret.txt")
+	if err := os.WriteFile(outsideFile, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoDir := filepath.Join(parentDir, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "inside.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ReadContainedFile(repoDir, "inside.go")
+	if err != nil || string(got) != "package main\n" {
+		t.Fatalf("ReadContainedFile valid failed: got=%q err=%v", string(got), err)
+	}
+	if _, err := ReadContainedFile(repoDir, "../secret.txt"); err == nil {
+		t.Fatal("expected traversal path to be rejected by ReadContainedFile")
+	}
+	if _, err := ReadContainedFile("", "inside.go"); err == nil {
+		t.Fatal("expected empty repoRoot to be rejected by ReadContainedFile")
+	}
+
+	sb := &Sandbox{RepoRoot: repoDir, TempDir: t.TempDir()}
+	if _, err := sb.RepairedDiff("../secret.txt"); err == nil {
+		t.Fatal("expected traversal path to be rejected by Sandbox.RepairedDiff")
+	}
+}

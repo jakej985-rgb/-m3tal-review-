@@ -39,7 +39,7 @@ func patternRules(repositoryRoot string) []rulekit.Rule {
 			Remediation: "Specify explicit, least-privilege permissions (e.g. contents: read) instead of blanket write-all.",
 			FilePattern: regexp.MustCompile(`(?:^|/)\.github/workflows/.*\.ya?ml$`),
 			Patterns: []rulekit.LangPattern{
-				{Language: language.LanguageUnknown, Pattern: regexp.MustCompile(`(?i)^\s*permissions:\s*write-all\b`), Message: "Workflow requests blanket 'write-all' permissions token"},
+				{Language: language.LanguageUnknown, Pattern: regexp.MustCompile(`(?im)^[ \t]*permissions:[ \t]*write-all(?:\s|$)`), Message: "Workflow requests blanket 'write-all' permissions token"},
 			},
 		},
 		&rulekit.PatternRule{

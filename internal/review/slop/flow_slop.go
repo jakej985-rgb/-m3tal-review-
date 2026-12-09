@@ -190,6 +190,9 @@ func braceDeadCodeFindings(file string, tokens []braceLanguageToken, added map[i
 				continue
 			}
 			keyword := tokens[first].text
+			if text == "}" && keyword != "{" && !braceBlockOwners[keyword] && braceExprContinuesAfterCloseBrace(tokens, i, closeIdx) {
+				continue
+			}
 			if prevTerminated && !nonStatement[keyword] && !reported {
 				if added[tokens[first].line] {
 					appendSlopFinding(&findings, seen, file, tokens[first].line, "Unreachable code after terminating statement", "Remove the dead code or restructure the control flow.")
@@ -201,6 +204,18 @@ func braceDeadCodeFindings(file string, tokens []braceLanguageToken, added map[i
 		}
 	}
 	return findings
+}
+
+func braceExprContinuesAfterCloseBrace(tokens []braceLanguageToken, closeBraceIdx, blockEnd int) bool {
+	if closeBraceIdx+1 >= blockEnd {
+		return false
+	}
+	next := tokens[closeBraceIdx+1]
+	switch next.text {
+	case ";", ">", ")", "]", "(", "[", ",", "?", ":", "&&", "||", "==", "!=", "===", "!==", "as", "satisfies", "in", "instanceof":
+		return true
+	}
+	return next.line == tokens[closeBraceIdx].line
 }
 
 // braceBoolChainFindings flags boolean operator chains with 5+ operators.

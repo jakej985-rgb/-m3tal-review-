@@ -7,7 +7,7 @@
     },
     {
       "name": "review-ts",
-      "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+      "extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".html", ".htm"],
       "optional": true
     },
     {

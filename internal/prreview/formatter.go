@@ -90,10 +90,7 @@ func GeneratePRReview(findings []review.Finding, fileDiffs []*FileDiff, opts For
 			}
 			return nil, os.ErrNotExist
 		}
-		if opts.RepoRoot != "" {
-			return os.ReadFile(filepath.Join(opts.RepoRoot, path))
-		}
-		return os.ReadFile(path)
+		return repair.ReadContainedFile(opts.RepoRoot, path)
 	}
 
 	synthesis := SynthesizeChanges(fileDiffs, readFile)
@@ -222,7 +219,7 @@ func buildInlineCommentBody(f review.Finding, repoRoot string, fileContents map[
 				return b.String(), false
 			}
 		} else if repoRoot != "" {
-			content, _ = os.ReadFile(filepath.Join(repoRoot, f.File))
+			content, _ = repair.ReadContainedFile(repoRoot, f.File)
 		}
 		if len(content) == 0 && fileContents == nil && f.Snippet != "" {
 			content = []byte(f.Snippet)
@@ -315,6 +312,7 @@ func buildSummaryMarkdown(report *PRReviewReport, synthesis *PRSynthesis, remain
 		TaxonomyCoreLogic,
 		TaxonomySecurityAndAuth,
 		TaxonomyDepsAndConfig,
+		TaxonomyDocs,
 		TaxonomyTestsAndTooling,
 	}
 
@@ -476,8 +474,8 @@ func FormatFixProposalsCommentWithContents(findings []review.Finding, repoRoot s
 		if fileContents != nil {
 			content = fileContents[f.File]
 		} else {
-			if repoRoot != "" && f.File != "" && !filepath.IsAbs(f.File) && !strings.HasPrefix(filepath.Clean(f.File), "..") {
-				content, _ = os.ReadFile(filepath.Join(repoRoot, f.File))
+			if repoRoot != "" {
+				content, _ = repair.ReadContainedFile(repoRoot, f.File)
 			}
 			if len(content) == 0 && f.Snippet != "" {
 				content = []byte(f.Snippet)

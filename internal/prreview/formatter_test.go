@@ -242,3 +242,40 @@ func TestFormatFixProposalsCommentWithContents(t *testing.T) {
 		t.Fatalf("expected no proposals when PR head content is unavailable, got:\n%s", skipped)
 	}
 }
+
+func TestGeneratePRReview_BlocksTraversalFileRead(t *testing.T) {
+	parentDir := t.TempDir()
+	outsideFile := filepath.Join(parentDir, "outside.sh")
+	if err := os.WriteFile(outsideFile, []byte("#!/bin/bash\ncp $OUTSIDE_SECRET /tmp/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := filepath.Join(parentDir, "repo")
+	if err := os.MkdirAll(repoRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	findings := []review.Finding{
+		{
+			Rule:     "shell/bug/unquoted-var-expansion",
+			Severity: "medium",
+			File:     "../outside.sh",
+			Line:     2,
+			Message:  "Unquoted variable expansion",
+		},
+	}
+	diffText := "diff --git a/../outside.sh b/../outside.sh\n--- a/../outside.sh\n+++ b/../outside.sh\n@@ -1,2 +1,2 @@\n #!/bin/bash\n+cp $OUTSIDE_SECRET /tmp/x\n"
+	fileDiffs, err := ParseUnifiedDiff(diffText)
+	if err != nil {
+		t.Fatalf("parse diff: %v", err)
+	}
+
+	report, err := GeneratePRReview(findings, fileDiffs, FormatOptions{RepoRoot: repoRoot})
+	if err != nil {
+		t.Fatalf("GeneratePRReview: %v", err)
+	}
+	for _, ic := range report.InlineComments {
+		if strings.Contains(ic.Body, "OUTSIDE_SECRET") {
+			t.Fatalf("GeneratePRReview must not read traversal path outside RepoRoot: %s", ic.Body)
+		}
+	}
+}

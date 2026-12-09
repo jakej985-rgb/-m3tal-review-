@@ -410,3 +410,71 @@ func TestJavaFlowFindings(t *testing.T) {
 		t.Fatalf("catch after return should not be dead code: %+v", findings)
 	}
 }
+
+func TestTypeScriptMultilineGenericsNotDeadCode(t *testing.T) {
+	source := `export class Client {
+	createSession() {
+		return this.request<{ session: string; ws_nonce: string }>('POST', '/api/v1/sessions', {
+			title: 'ops',
+		});
+	}
+
+	async fetchMultiline() {
+		return this.request<
+			{
+				ok: boolean;
+				items: string[];
+			}
+		>('GET', '/api/v1/items');
+	}
+
+	realDeadCode() {
+		return { ok: true };
+		console.log('never');
+	}
+}`
+	findings := slopFindings(t, "client.ts", source)
+	var deadLines []int
+	for _, f := range findings {
+		if f.Message == "Unreachable code after terminating statement" {
+			deadLines = append(deadLines, f.Line)
+		}
+	}
+	if len(deadLines) != 1 || deadLines[0] != 19 {
+		t.Fatalf("expected only line 19 dead code, got lines %v (findings: %+v)", deadLines, findings)
+	}
+}
+
+func TestLockfilesAndJSXClosingTagsSkippedInSlop(t *testing.T) {
+	lockLine := `"resolved": "https://registry.npmjs.org/@example/very-long-package-name-that-exceeds-one-hundred-twenty-characters/-/very-long-package-name-1.0.0.tgz",` + "\n"
+	lockBody := strings.Repeat(lockLine, 5)
+	if got := slopFindings(t, "package-lock.json", lockBody); len(got) != 0 {
+		t.Fatalf("expected package-lock.json to produce zero slop findings, got %+v", got)
+	}
+
+	jsx := `function Panels() {
+	return (
+		<div>
+			<div>
+				<span>A</span>
+			</div>
+			</div>
+			)}
+		</div>
+	);
+}
+function PanelsTwo() {
+	return (
+		<div>
+			<div>
+				<span>B</span>
+			</div>
+			</div>
+			)}
+		</div>
+	);
+}`
+	if hasMessage(slopFindings(t, "Panels.tsx", jsx), "Duplicated code block") {
+		t.Fatal("expected closing JSX tags alone not to be flagged as Duplicated code block")
+	}
+}
