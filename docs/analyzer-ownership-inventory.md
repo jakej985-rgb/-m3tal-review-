@@ -413,7 +413,8 @@ Limits of this enforcement:
 
 - Semantic overlaps with different names, such as `sql-injection` and
   `go/security/sql-string-concat`, are hand-written rows. No test can infer them.
-  The Phase 8.4 fixtures must prove them before Phase 8.5 retires the built-ins.
+  The Phase 8.4 fixtures proved them, and Phase 8.5 retired the built-ins that
+  passed.
 - The manifest/`Describe` rule-set check in `TestLanguageAppsConformance` runs
   on Windows too: the `//go:build !windows` tag is gone and checked binaries get
   an `.exe` suffix.
