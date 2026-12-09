@@ -1,0 +1,3 @@
+# Rule fixtures contain deliberate defects so their rule can fire.
+# The fixture test asserts each defect, so the review gate must not report them.
+internal/apps/testdata/rules/**
