@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jakej985-rgb/m3tal-review/protocol"
@@ -67,6 +68,48 @@ jobs:
 	})
 	if len(out.Findings) != 0 {
 		t.Fatalf("expected 0 findings on clean workflow, got %+v", out.Findings)
+	}
+}
+
+func TestRunFixGHAMissingPermissions(t *testing.T) {
+	workflow := "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n"
+	files := []protocol.File{{Path: ".github/workflows/ci.yml", Status: "modified", Content: workflow}}
+	analysis := (App{}).Run(protocol.Input{Protocol: protocol.Version, Files: files})
+
+	fix := (App{}).Fix(protocol.FixInput{
+		Protocol: protocol.Version,
+		Files:    files,
+		Findings: analysis.Findings,
+	})
+	if len(fix.Patches) != 1 {
+		t.Fatalf("expected 1 fix patch, got %d: %+v", len(fix.Patches), fix.Patches)
+	}
+	patch := fix.Patches[0]
+	if patch.Rule != "repo/security/gha-missing-permissions" {
+		t.Errorf("patch rule = %q, want repo/security/gha-missing-permissions", patch.Rule)
+	}
+	if patch.File != ".github/workflows/ci.yml" || patch.StartLine != 3 {
+		t.Errorf("patch location = %s:%d, want .github/workflows/ci.yml:3", patch.File, patch.StartLine)
+	}
+	if !strings.Contains(patch.Replacement, "permissions:\n  contents: read") {
+		t.Errorf("patch replacement does not add least-privilege permissions: %q", patch.Replacement)
+	}
+	if err := protocol.ValidateFixOutput(fix, "review-repo", map[string]struct{}{patch.File: {}}); err != nil {
+		t.Fatalf("ValidateFixOutput: %v", err)
+	}
+}
+
+func TestRunFixRefusesUnsupportedRule(t *testing.T) {
+	files := []protocol.File{{Path: "Dockerfile", Status: "modified", Content: "FROM alpine:3.19\nUSER root\n"}}
+	analysis := (App{}).Run(protocol.Input{Protocol: protocol.Version, Files: files})
+
+	fix := (App{}).Fix(protocol.FixInput{
+		Protocol: protocol.Version,
+		Files:    files,
+		Findings: analysis.Findings,
+	})
+	if len(fix.Patches) != 0 {
+		t.Fatalf("expected no patches for an unsupported rule, got %+v", fix.Patches)
 	}
 }
 

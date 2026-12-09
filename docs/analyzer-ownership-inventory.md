@@ -95,18 +95,18 @@ go run ./cmd/m3tal-review list-rules | grep -c '^  [a-z]'
   `redundant-bool-compare` in Dart, Python and Go. The full IDs stay unique.
 - **`review-go` is the only required app**; the other eight are optional.
 - **155 built-in rule entries** are listed by `list-rules`.
-- `review-go`, `review-repo` and `review-shell` advertise `fix`. Only
-  `review-go` has direct Fix tests; the other two have none.
+- `review-go`, `review-repo` and `review-shell` advertise `fix`. All three have
+  direct Fix tests: a patch case and a refusal case.
 
 ## App inventory
 
 | App | Rules | Required | Extensions | File patterns | Inputs | Capabilities |
 | :--- | ---: | :--- | ---: | ---: | :--- | :--- |
-| `review-go` | 16 | yes | 1 | 0 | content, worktree | fix |
+| `review-go` | 16 | yes | 1 | 0 | content, worktree | fix (tested) |
 | `review-ts` | 9 | no | 10 | 0 | content | none |
 | `review-python` | 10 | no | 2 | 0 | content | none |
-| `review-shell` | 8 | no | 3 | 6 | content | fix |
-| `review-repo` | 11 | no | 5 | 7 | content | fix |
+| `review-shell` | 8 | no | 3 | 6 | content | fix (tested) |
+| `review-repo` | 11 | no | 5 | 7 | content | fix (tested) |
 | `review-rust` | 5 | no | 1 | 0 | content | none |
 | `review-cpp` | 4 | no | 7 | 0 | content | none |
 | `review-jvm` | 4 | no | 3 | 0 | content | none |
@@ -266,10 +266,14 @@ app rules.
 ### Capability evidence
 
 `review-go` has direct Fix coverage in `TestRunFix` and
-`TestRunFixMultilineBoolCompare`. `review-repo` and `review-shell` implement
-`Fix`, and the standalone app CLI (`internal/apps/appcli`) supports `--fix`; the
-main `review` command does not. Neither app has a test that calls its Fix path. Add direct Fix fixtures for both before treating the advertised
-capability as regression-tested (#231).
+`TestRunFixMultilineBoolCompare`. `review-repo` has
+`TestRunFixGHAMissingPermissions` and `TestRunFixRefusesUnsupportedRule`.
+`review-shell` has `TestRunFixQuotesUnquotedVars` and
+`TestRunFixRefusesUnsupportedRule`. The standalone app CLI
+(`internal/apps/appcli`) supports `--fix`; the main `review` command does not.
+
+Rule: "tested" requires a test that calls the Fix path. Implementation alone is
+not evidence.
 
 ## Duplicate ownership
 
@@ -481,6 +485,21 @@ tools, not the real eslint, ruff or cargo clippy.
 - `go/bug/vet-diagnostic` and the wrapper rules need tools on `PATH`; the Go
 toolchain is present in CI, and the stubs are created by the test.
 
+## Phase 8.6 Fix evidence
+
+| App | Success case | Refusal case |
+| :--- | :--- | :--- |
+| `review-go` | `TestRunFix`, `TestRunFixMultilineBoolCompare` | existing refusal paths |
+| `review-repo` | `TestRunFixGHAMissingPermissions` | `TestRunFixRefusesUnsupportedRule` |
+| `review-shell` | `TestRunFixQuotesUnquotedVars` | `TestRunFixRefusesUnsupportedRule` |
+
+The success cases call the real `Run` path to get findings, then call `Fix`, and
+validate the output with `protocol.ValidateFixOutput`. The refusal cases use a
+finding the app does not fix and require zero patches.
+
+The app inventory marks `fix (tested)` only for these three apps. The other six
+apps do not advertise `fix`.
+
 ## Changes since the first inventory (`e59eeb8`)
 
 - Declared rules: **73 → 74**. `go/bug/ignored-error` is the only added rule, so
@@ -501,6 +520,8 @@ toolchain is present in CI, and the stubs are created by the test.
 - Phase 8.3 added the first fixture tree under `internal/apps`:
   `testdata/route-overlap`. It is not a per-rule case, so the direct-reference
   counts do not change.
+- Phase 8.6 added direct Fix tests for `review-repo` and `review-shell`. All
+  three apps that advertise `fix` now have a patch case and a refusal case.
 - Phase 8.4 added `testdata/rules` with 74 positive/negative pairs, moved rule
   assertions out of the conformance test, and removed its Windows build tag.
   The direct-reference counts still describe hand-written tests only.
@@ -518,6 +539,7 @@ toolchain is present in CI, and the stubs are created by the test.
 4. ~~Add per-rule fixtures for the 41 rules with no direct reference, starting
    with security and C/C++/JVM/Rust rules that currently depend only on smoke
    tests.~~ Done in #228: 74/74 rules have a positive and a negative fixture.
-5. Add direct Fix fixtures for `review-repo` and `review-shell` (8.6).
+5. ~~Add direct Fix fixtures for `review-repo` and `review-shell`.~~ Done in
+   #231: each app has a patch case and a refusal case.
 6. Keep legacy-only rules until their app equivalents exist; do not delete broad
    built-in security/slop coverage as part of a Go-only migration.
