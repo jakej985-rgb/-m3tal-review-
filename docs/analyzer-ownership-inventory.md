@@ -64,7 +64,9 @@ The tables are printed by these commands:
 # Per-app rule counts
 jq -r '"\(.name) \(.rules|length)"' internal/apps/*/review-app.json
 
-# Totals: rules=74 conformance=9 app_tests=26 any=33 none=41
+# Totals: rules=74 conformance=0 app_tests=51 any=51 none=23
+# (the count includes ownership allowlists; TestRuleFixtureCoverage is the
+# authoritative per-rule fixture coverage)
 python3 - <<'EOF'
 import glob, json
 rules = {d['name']: d['rules'] for f in glob.glob('internal/apps/*/review-app.json')
@@ -79,7 +81,7 @@ anyref = sum(1 for rs in rules.values() for x in rs if x in conf or any(x in s f
 print(f"rules={total} conformance={c} app_tests={t} any={anyref} none={total-anyref}")
 EOF
 
-# Built-in rule entries: 155
+# Built-in rule entries (current registered set)
 go run ./cmd/m3tal-review list-rules | grep -c '^  [a-z]'
 ```
 
@@ -94,9 +96,12 @@ go run ./cmd/m3tal-review list-rules | grep -c '^  [a-z]'
   by design: `empty-catch` in C++, TypeScript and Dart, and
   `redundant-bool-compare` in Dart, Python and Go. The full IDs stay unique.
 - **`review-go` is the only required app**; the other eight are optional.
-- **155 built-in rule entries** are listed by `list-rules`.
-- `review-go`, `review-repo` and `review-shell` advertise `fix`. All three have
-  direct Fix tests: a patch case and a refusal case.
+- Registered and retired built-in counts are in the generated coverage block
+  below. Phase 8.5 retired the duplicates it could prove; see
+  `docs/migration-phase8.md`.
+- `review-go`, `review-repo` and `review-shell` advertise `fix`. `review-go` has
+  two patch cases; `review-repo` and `review-shell` each have a patch case and a
+  refusal case.
 
 ## App inventory
 
@@ -210,28 +215,15 @@ one clean input, one bad input with decoded findings, and malformed stdin per
 app. It asserts no individual rule; per-rule firing moved to
 `TestRuleFixtures`. It no longer has a Windows build tag.
 
-The table counts direct rule-ID references in `internal/apps/**/*_test.go`. It
-does not claim line coverage, and it does not count a rule as tested unless its
-ID appears in a test.
+Direct rule-ID references in hand-written Go tests are not a coverage claim.
+The counting command above prints them; per-app declared and fixture counts are
+in the generated coverage block.
 
-| App | Rules | In conformance | In app tests | Any direct ref | No direct ref |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| `review-go` | 16 | 1 | 10 | 10 | 6 |
-| `review-ts` | 9 | 1 | 3 | 4 | 5 |
-| `review-python` | 10 | 1 | 0 | 1 | 9 |
-| `review-shell` | 8 | 1 | 2 | 3 | 5 |
-| `review-repo` | 11 | 1 | 7 | 8 | 3 |
-| `review-rust` | 5 | 1 | 0 | 1 | 4 |
-| `review-cpp` | 4 | 1 | 0 | 1 | 3 |
-| `review-jvm` | 4 | 1 | 0 | 1 | 3 |
-| `review-dart` | 7 | 1 | 4 | 4 | 3 |
-| **Total** | **74** | **9** | **26** | **33** | **41** |
-
-Phase 8.4 added **74 per-rule fixture directories** under
-`internal/apps/testdata/rules`. Every declared rule now has a positive and a
-negative fixture, and `TestRuleFixtureCoverage` fails below 74/74. The direct
-reference counts above stay useful: they show which rules appear in hand-written
-Go tests, not which rules the fixture suite exercises.
+Phase 8.4 added a per-rule fixture directory under
+`internal/apps/testdata/rules` for every declared rule. Each rule has a positive
+and a negative fixture, and `TestRuleFixtureCoverage` fails when a rule has no
+fixture. The fixture suite, not a hand-written reference, is the coverage
+evidence.
 
 `testdata/route-overlap` remains a route fixture, not a per-rule case. The
 legacy `testdata/fixtures` tree holds fixtures for some built-in rules, not for
@@ -239,29 +231,8 @@ app rules.
 
 ### Rules with no direct test reference
 
-- `cpp/bug/empty-catch`, `cpp/security/command-exec`,
-  `cpp/slop/using-namespace-header`
-- `dart/bug/empty-catch`, `dart/security/webview-js-unrestricted`,
-  `dart/slop/missing-semantics-label`
-- `go/security/tls-insecure-skip-verify`, `go/security/exec-command-var`,
-  `go/security/sql-string-concat`, `go/security/ssrf-unvalidated-url`,
-  `go/slop/restating-comment`, `go/slop/else-after-return`
-- `jvm/security/insecure-deserialization`, `jvm/security/command-injection`,
-  `jvm/slop/debug-leftover`
-- `py/bug/bare-except`, `py/bug/ruff-diagnostic`, `py/security/eval-exec`,
-  `py/security/ruff-security`, `py/security/sql-fstring`,
-  `py/security/subprocess-shell-true`, `py/security/unsafe-deserialization`,
-  `py/slop/none-equality`, `py/slop/redundant-bool-compare`
-- `repo/bug/unpinned-dependency`, `repo/security/hardcoded-secret`,
-  `repo/security/iac-public-cidr`
-- `rust/bug/clippy-diagnostic`, `rust/bug/unwrap-in-prod`,
-  `rust/security/insecure-tls`, `rust/slop/broad-allow-lint`
-- `shell/bug/cd-without-exit`, `shell/security/actions-unpinned-uses`,
-  `shell/security/pipe-to-shell`, `shell/security/unquoted-rm-var`,
-  `shell/slop/missing-strict-mode`
-- `ts/bug/eslint-diagnostic`, `ts/bug/missing-radix`,
-  `ts/bug/non-strict-equality`, `ts/security/child-process-exec`,
-  `ts/slop/redundant-boolean`
+The counting command above prints the current list. The per-rule fixture suite
+is the authoritative test that every declared rule fires.
 
 ### Capability evidence
 
@@ -319,27 +290,56 @@ rule once at its file and line, and every family above covered or exempted.
 
 ### Legacy built-in vs app ownership
 
-The following built-in rules remain active in `review.DefaultRules` while an app
-now owns the same defect class under a different ID. All are present in the
-155-entry `list-rules` output at `bc38667`. These are semantic overlaps, not
-exact-ID duplicates; differential fixtures are required before retirement.
+Phase 8.5 ran `TestDifferentialParity` on every row. It runs the built-in rule
+and the app owner on the same content: the app's positive and negative fixture,
+plus every 8.3 route fixture the app claims. It compares defect presence by file
+and line, not by message text. A row retires only when the app fires on the
+positive, stays silent on the negative, and reports every line the built-in
+reports on the route corpus. When the built-in is silent on a positive fixture,
+the row records an app-only result.
 
-| Built-in rule | App rule | Area |
+The rows that passed are no longer registered in `review.DefaultRules`. The
+wider-scope rows stay active with a reason. The generated coverage block above
+gives the current registered, retired and core-only counts.
+
+Retired in Phase 8.5:
+
+| Built-in rule | App rule | Differential fixture |
 | :--- | :--- | :--- |
-| `cpp-unbounded-buffer` | `cpp/security/unbounded-buffer` | C/C++ buffer |
-| `jvm-coroutine-leak` | `jvm/bug/coroutine-global-scope` | JVM coroutine leak |
-| `jvm-insecure-deserialization` | `jvm/security/insecure-deserialization` | JVM deserialization |
-| `rust-unsafe-safety-rationale` | `rust/security/unsafe-without-safety` | Rust unsafe rationale |
-| `code-slop` | `*/slop/*` app rules | Slop families |
-| `insecure-tls-verification` | `go/security/tls-insecure-skip-verify` | TLS verification |
-| `sql-injection` | `go/security/sql-string-concat`, `py/security/sql-fstring` | SQL construction |
-| `dangerous-eval` | `ts/security/eval-call`, `py/security/eval-exec` | Dynamic eval |
-| `unsafe-deserialization` | `py/security/unsafe-deserialization`, `jvm/security/insecure-deserialization` | Deserialization |
-| `cross-site-scripting` | `ts/security/dom-xss` | DOM XSS |
-| `hardcoded-credential`, `exposed-secret`, `high-entropy-secret` | `repo/security/hardcoded-secret`, `repo/security/env-secret-committed` | Committed secrets |
-| `actions-script-injection` | `repo/security/gha-script-injection` | Actions injection |
-| `debug-leftover` | `jvm/slop/debug-leftover`, `dart/slop/print-in-prod` | Debug leftovers |
-| Flutter lifecycle/semantics/async rules | `dart/bug/async-build-context`, `dart/slop/missing-semantics-label` | Dart/Flutter |
+| `cpp-unbounded-buffer` | `cpp/security/unbounded-buffer` | `review-cpp/security/unbounded-buffer` |
+| `jvm-insecure-deserialization` | `jvm/security/insecure-deserialization` | `review-jvm/security/insecure-deserialization` |
+| `rust-unsafe-safety-rationale` | `rust/security/unsafe-without-safety` | `review-rust/security/unsafe-without-safety` |
+| `actions-write-all-permissions` | `shell/security/actions-write-all` | `review-shell/security/actions-write-all` |
+| `dockerfile-user` | `repo/security/docker-root-user` | `review-repo/security/docker-root-user` |
+| `unpinned-action` | `shell/security/actions-unpinned-uses` | `review-shell/security/actions-unpinned-uses` |
+
+Core-only in Phase 8.5 (kept active, with a reason):
+
+| Built-in rule | Reason it stays |
+| :--- | :--- |
+| `code-slop` | Family rule spans languages plus file-level findings the app slop rules do not use. |
+| `insecure-tls-verification` | Also covers Python, JavaScript and TypeScript, which have no app owner. |
+| `sql-injection` | Also covers PHP, Java, C# and JavaScript SQL sinks. |
+| `dangerous-eval` | Also covers languages without an app owner, such as PHP, Java, C# and Ruby. |
+| `unsafe-deserialization` | Also covers PHP, JavaScript, C# and Java loaders. |
+| `cross-site-scripting` | Also covers Vue, Svelte and inline template syntax; the TS app does not run template-syntax checks. |
+| `debug-leftover` | Also covers Go, JavaScript and TypeScript debug output. |
+| `command-injection` | Also covers Go, Python, JavaScript, C# and PHP command execution. |
+| `ssrf` | Also covers Python, JavaScript and TypeScript URL fetches. |
+| `hardcoded-credential` | Generic secret rule scans every language; the repo app only claims repository files. |
+| `exposed-secret` | Generic secret rule scans every language; the repo app only claims repository files. |
+| `high-entropy-secret` | Generic entropy rule scans every language; the repo app only claims repository files. |
+| `iac-exposure` | Generic IaC pattern scans any file; the repo app only claims Terraform and YAML. |
+| `jvm-coroutine-leak` | The app matches only GlobalScope launches; the built-in also matches Executor thread pools. |
+| `actions-script-injection` | The app scans `run:` blocks; the built-in also scans `actions/github-script` `script:` blocks. |
+| `dockerfile-remote-add` | The app matches only `ADD` with a URL; the built-in also matches `RUN git clone`. |
+| `pipe-to-shell` | The app skips workflow files and does not check the `curl -k` variant. |
+
+Each retired name is in `internal/review/retired.go`. `DefaultRules` filters that
+map; `AllRules` keeps the rule buildable so the differential test still checks
+it. The ownership allowlist rejects an unknown state, a retired row that is
+still registered, a core-only row with no reason, and a retired name with no
+row. The differential test also fails when a retired name has no retired row.
 
 ### Legacy-only coverage
 
@@ -396,9 +396,9 @@ Limits of this enforcement:
 - Semantic overlaps with different names, such as `sql-injection` and
   `go/security/sql-string-concat`, are hand-written rows. No test can infer them.
   The Phase 8.4 fixtures must prove them before Phase 8.5 retires the built-ins.
-- The manifest/`Describe` rule-set check in `TestLanguageAppsConformance` does
-  not run on Windows, because that test has `//go:build !windows`. The same check
-  runs on every platform through `apps doctor` and `CheckParity`.
+- The manifest/`Describe` rule-set check in `TestLanguageAppsConformance` runs
+  on Windows too: the `//go:build !windows` tag is gone and checked binaries get
+  an `.exe` suffix.
 - `apps doctor` compares installed apps with the manifests built into the CLI.
   A stale app binary therefore fails doctor, and the message asks for a rebuild
   or an upgrade.
@@ -467,15 +467,16 @@ Evidence:
 
 | Exit check | Where it is enforced |
 | :--- | :--- |
-| 100% of declared rules have a positive and a negative fixture | `TestRuleFixtureCoverage` prints owned / declared / with fixtures and fails below 74/74 |
+| 100% of declared rules have a positive and a negative fixture | `TestRuleFixtureCoverage` prints owned / declared / with fixtures and fails when a declared rule has no fixture |
 | Conformance asserts every declared rule | Rule firing moved to `TestRuleFixtures`; conformance keeps the binary handshake and manifest/`Describe` equality |
 | A coverage test fails below 100% | `TestRuleFixtureCoverage` |
 | Windows is covered, or the limit is documented | The `!windows` build tag is removed; the suite is in-process and cross-platform |
 | No rule is removed to make the count pass | `TestRuleFixtureCoverage` fails on an undeclared or missing rule, and no rule was removed |
 
 Negative controls: `TestRuleFixtureCoverageRejectsMissingPair` proves a missing
-fixture fails, and `TestRuleFixtureRunnerRejectsNonFiringPositive` proves a
-positive fixture that does not fire fails.
+fixture fails, `TestRuleFixtureRunnerRejectsNonFiringPositive` proves a positive
+fixture that does not fire fails, and `TestRuleFixtureRunnerRejectsFiringNegative`
+proves a negative fixture that fires fails.
 
 Limits:
 
@@ -500,6 +501,39 @@ finding the app does not fix and require zero patches.
 The app inventory marks `fix (tested)` only for these three apps. The other six
 apps do not advertise `fix`.
 
+## Phase 8.5 retirement and differential parity
+
+`TestDifferentialParity` builds a one-file unified diff from each app fixture and
+runs the built-in rule on it. It runs the owning app in process on the same
+content. It compares finding presence by file and line, not message text, and
+emits one result per overlap row.
+
+A row can retire only when every app owner fires on the positive fixture, is
+silent on the negative fixture, the built-in is silent on the negative, and each
+built-in finding line also appears in the app findings. `app-only` is accepted:
+the app detects the defect even when the built-in regex does not.
+
+| Exit check | Where it is enforced |
+| :--- | :--- |
+| Every retired rule has a passing differential case | `TestDifferentialParity`; a retired row without parity fails |
+| No duplicate built-in remains for a fully covered file scope | The retired set in `internal/review/retired.go`; `TestOwnershipLegacyOverlapAllowlist` fails when a retired name is still registered or a retired name has no row |
+| Core-only entries are explicit with a reason | The core-only table above and `internal/apps/ownership_test.go` |
+| Severity and identity change is explained | `docs/migration-phase8.md` |
+| No rule is deleted without a fixture and a docs row | Rule sources stay; only registration changes; the fixture and table row stay |
+
+Evidence: `TestDifferentialParity` covers 49 built-in/app pairs across all 23
+rows, including the route corpus. Every row has an app fixture, so app firing
+behavior cannot drift silently; the core-only rows stay in the same test.
+
+Limits:
+
+- The corpus is one positive and one negative fixture per app rule. It proves
+  parity on those cases, not on every input.
+- A core-only row is a scope decision, not a proof of equivalence. Its reason is
+  in the table above.
+- Retired rules remain in `review.AllRules`. `list-rules`, `review` and `audit`
+  use `DefaultRules`, so they no longer show or run the retired IDs.
+
 ## Changes since the first inventory (`e59eeb8`)
 
 - Declared rules: **73 → 74**. `go/bug/ignored-error` is the only added rule, so
@@ -520,8 +554,13 @@ apps do not advertise `fix`.
 - Phase 8.3 added the first fixture tree under `internal/apps`:
   `testdata/route-overlap`. It is not a per-rule case, so the direct-reference
   counts do not change.
-- Phase 8.6 added direct Fix tests for `review-repo` and `review-shell`. All
-  three apps that advertise `fix` now have a patch case and a refusal case.
+- Phase 8.6 added direct Fix tests for `review-repo` and `review-shell`.
+  `review-repo` and `review-shell` each have a patch case and a refusal case;
+  `review-go` has two patch cases.
+- Phase 8.5 retired the built-in duplicates that passed differential parity and
+  kept the wider-scope rules core-only with reasons. The JVM deserialization app
+  rule now reports the `readObject` sink line, which matches the retired
+  built-in line, and it stays silent when an `ObjectInputFilter` is set.
 - Phase 8.4 added `testdata/rules` with 74 positive/negative pairs, moved rule
   assertions out of the conformance test, and removed its Windows build tag.
   The direct-reference counts still describe hand-written tests only.
@@ -538,8 +577,10 @@ apps do not advertise `fix`.
    reports the same defect with a stable, documented identity (8.5).
 4. ~~Add per-rule fixtures for the 41 rules with no direct reference, starting
    with security and C/C++/JVM/Rust rules that currently depend only on smoke
-   tests.~~ Done in #228: 74/74 rules have a positive and a negative fixture.
+   tests.~~ Done in #228: every declared rule has a positive and a negative
+   fixture.
 5. ~~Add direct Fix fixtures for `review-repo` and `review-shell`.~~ Done in
-   #231: each app has a patch case and a refusal case.
+   #231: `review-repo` and `review-shell` each have a patch case and a refusal
+   case.
 6. Keep legacy-only rules until their app equivalents exist; do not delete broad
    built-in security/slop coverage as part of a Go-only migration.

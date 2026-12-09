@@ -102,6 +102,15 @@ func TestRunFixGHAMissingPermissions(t *testing.T) {
 func TestRunFixRefusesUnsupportedRule(t *testing.T) {
 	files := []protocol.File{{Path: "Dockerfile", Status: "modified", Content: "FROM alpine:3.19\nUSER root\n"}}
 	analysis := (App{}).Run(protocol.Input{Protocol: protocol.Version, Files: files})
+	found := false
+	for _, f := range analysis.Findings {
+		if f.Rule == "repo/security/docker-root-user" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("refusal case needs a repo/security/docker-root-user finding, got %+v", analysis.Findings)
+	}
 
 	fix := (App{}).Fix(protocol.FixInput{
 		Protocol: protocol.Version,

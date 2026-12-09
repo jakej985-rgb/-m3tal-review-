@@ -1,6 +1,6 @@
 name: ci
 on: push
-permissions: write-all
+permissions: write-all # note
 jobs:
   build:
     runs-on: ubuntu-latest
