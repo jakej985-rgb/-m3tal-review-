@@ -136,4 +136,4 @@ Capability matrix levels (always reported honestly, never overstated):
 - **Phase 5**: Tier 1 language expansion, capability matrices, and semantic frontends.
 - **Phase 6**: Framework, infrastructure, and cross-language security expansion.
 - **Phase 7**: Performance, incremental analysis, and safe caching.
-- **Phase 8**: Documentation, canonical agents, CI alignment, and release readiness.
+- **Phase 8**: Documentation, canonical agents, CI alignment, and release readiness. Complete (December 2026); see `docs/analyzer-ownership-inventory.md`, `docs/migration-phase8.md`, and the `make phase8-check` gate.
