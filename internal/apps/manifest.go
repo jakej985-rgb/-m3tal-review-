@@ -12,9 +12,10 @@ var embeddedRegistry []byte
 
 // RegistryEntry describes an expected language app in registry.json.
 type RegistryEntry struct {
-	Name       string   `json:"name"`
-	Extensions []string `json:"extensions"`
-	Optional   bool     `json:"optional"`
+	Name         string   `json:"name"`
+	Extensions   []string `json:"extensions"`
+	FilePatterns []string `json:"file_patterns,omitempty"`
+	Optional     bool     `json:"optional"`
 }
 
 // Registry is the embedded install manifest of expected apps.
@@ -33,14 +34,15 @@ func LoadRegistry() (Registry, error) {
 
 // Manifest is the optional static review-app.json shipped alongside an app.
 type Manifest struct {
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Protocol    string   `json:"protocol"`
-	Extensions  []string `json:"extensions"`
-	Inputs      []string `json:"inputs"`
-	Description string   `json:"description,omitempty"`
-	Executable  string   `json:"executable,omitempty"`
-	Rules       []string `json:"rules,omitempty"`
+	Name         string   `json:"name"`
+	Version      string   `json:"version"`
+	Protocol     string   `json:"protocol"`
+	Extensions   []string `json:"extensions"`
+	FilePatterns []string `json:"file_patterns,omitempty"`
+	Inputs       []string `json:"inputs"`
+	Description  string   `json:"description,omitempty"`
+	Executable   string   `json:"executable,omitempty"`
+	Rules        []string `json:"rules,omitempty"`
 }
 
 // LoadManifest reads and parses a review-app.json file.

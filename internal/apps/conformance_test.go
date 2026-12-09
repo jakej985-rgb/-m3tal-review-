@@ -118,6 +118,11 @@ func TestLanguageAppsConformance(t *testing.T) {
 			if app.Name != m.Name || app.Version != m.Version {
 				t.Fatalf("describe (%s %s) != manifest (%s %s)", app.Name, app.Version, m.Name, m.Version)
 			}
+			missing, extra := setDiff(m.Rules, RuleIDs(app.Rules))
+			if len(missing) > 0 || len(extra) > 0 {
+				t.Fatalf("manifest rules != describe rules for %s: only in manifest %v; only in describe %v",
+					m.Name, missing, extra)
+			}
 
 			// 2. Clean input -> exit 0
 			cleanPayload, _ := json.Marshal(protocol.Input{

@@ -57,7 +57,7 @@ func runAppsCommand(args []string) error {
 	case "list":
 		return runAppsList(cfg, format)
 	case "doctor":
-		return runAppsDoctor(cfg, format)
+		return runAppsDoctor(cfg, format, nil)
 	default:
 		return fmt.Errorf("unknown apps subcommand %q (expected list or doctor)", sub)
 	}
@@ -94,7 +94,9 @@ func runAppsList(cfg apps.RunConfig, format string) error {
 	return nil
 }
 
-func runAppsDoctor(cfg apps.RunConfig, format string) error {
+// runAppsDoctor checks app presence and parity. manifests overrides the
+// manifests embedded in the binary; nil means use the embedded set.
+func runAppsDoctor(cfg apps.RunConfig, format string, manifests []apps.BundledManifest) error {
 	reg, err := apps.LoadRegistry()
 	if err != nil {
 		return err
@@ -120,6 +122,14 @@ func runAppsDoctor(cfg apps.RunConfig, format string) error {
 	for _, d := range diags {
 		issues = append(issues, d.Message)
 	}
+
+	if manifests == nil {
+		manifests, err = apps.LoadBundledManifests()
+		if err != nil {
+			return err
+		}
+	}
+	issues = append(issues, apps.CheckParity(reg, manifests, discovered)...)
 
 	healthy := len(issues) == 0
 	if format == "json" {
