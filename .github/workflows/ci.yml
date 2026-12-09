@@ -7,6 +7,9 @@ on:
     branches: [main]
   pull_request:
     branches: ["**"]
+  # Run the suite on any branch from Actions > CI > Run workflow, also for a
+  # branch that has no pull request yet.
+  workflow_dispatch:
 
 # One group per PR or branch. A newer PR run supersedes the previous one, so
 # rapid pushes run the suite once; main runs queue instead of cancelling.
