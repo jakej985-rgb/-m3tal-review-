@@ -18,11 +18,13 @@
     {
       "name": "review-shell",
       "extensions": [".sh", ".bash", ".zsh"],
+      "file_patterns": ["Dockerfile", "Dockerfile.*", "Makefile", "*.mk", ".github/workflows/*.yml", ".github/workflows/*.yaml"],
       "optional": true
     },
     {
       "name": "review-repo",
-      "extensions": [".env", ".tf", ".tfvars"],
+      "extensions": [".env", ".tf", ".tfvars", ".yml", ".yaml"],
+      "file_patterns": [".env*", "package.json", "requirements.txt", ".github/workflows/*.yml", ".github/workflows/*.yaml", "Dockerfile", "Dockerfile.*"],
       "optional": true
     },
     {

@@ -9,6 +9,9 @@ This inventory maps rule ownership across the nine registered language apps, the
 embedded app registry, the default review engine, and the current test evidence.
 It is the baseline for Phase 8.2 (ownership contract) and later coverage work.
 
+Phase 8.2 (#229) now enforces this inventory: a test and `apps doctor` fail when
+manifests, `Describe` output and `registry.json` drift apart.
+
 ## Method
 
 Reproduce from a clean `main` worktree:
@@ -22,8 +25,12 @@ done
 go run ./cmd/m3tal-review apps list --app-path "$APPDIR" --format json
 go run ./cmd/m3tal-review apps doctor --app-path "$APPDIR" --format json
 go run ./cmd/m3tal-review list-rules
+go test -count=1 ./internal/apps -run 'Parity|Registry|Ownership'
 go test -count=1 ./internal/apps -run TestLanguageAppsConformance
 ```
+
+The ownership table below is generated. Regenerate it after a manifest change
+with `go test ./internal/apps -run TestOwnershipTableMatchesDocs -update-ownership-doc`.
 
 The comparison also reads each `internal/apps/*/review-app.json`, the embedded
 `internal/apps/registry.json`, app `Describe` output, app source, app tests, and
@@ -99,6 +106,96 @@ go run ./cmd/m3tal-review list-rules | grep -c '^  [a-z]'
 | `review-jvm` | 4 | no | 3 | 0 | content | none |
 | `review-dart` | 7 | no | 1 | 0 | content | none |
 | **Total** | **74** | | | | | |
+
+## Rule ownership table (generated)
+
+One owner per rule. This table comes from `internal/apps/*/review-app.json`.
+`TestOwnershipTableMatchesDocs` fails when the table and the manifests drift
+apart. Regenerate it with:
+
+```bash
+go test ./internal/apps -run TestOwnershipTableMatchesDocs -update-ownership-doc
+```
+
+<!-- BEGIN GENERATED RULE OWNERSHIP -->
+| Rule | Owner | Category |
+| :--- | :--- | :--- |
+| `cpp/bug/empty-catch` | `review-cpp` | bug |
+| `cpp/security/command-exec` | `review-cpp` | security |
+| `cpp/security/unbounded-buffer` | `review-cpp` | security |
+| `cpp/slop/using-namespace-header` | `review-cpp` | slop |
+| `dart/bug/async-build-context` | `review-dart` | bug |
+| `dart/bug/empty-catch` | `review-dart` | bug |
+| `dart/security/insecure-http` | `review-dart` | security |
+| `dart/security/webview-js-unrestricted` | `review-dart` | security |
+| `dart/slop/missing-semantics-label` | `review-dart` | slop |
+| `dart/slop/print-in-prod` | `review-dart` | slop |
+| `dart/slop/redundant-bool-compare` | `review-dart` | slop |
+| `go/bug/defer-in-loop` | `review-go` | bug |
+| `go/bug/empty-branch` | `review-go` | bug |
+| `go/bug/ignored-error` | `review-go` | bug |
+| `go/bug/typed-nil-error` | `review-go` | bug |
+| `go/bug/unchecked-type-assert` | `review-go` | bug |
+| `go/bug/vet-diagnostic` | `review-go` | bug |
+| `go/bug/waitgroup-add-in-goroutine` | `review-go` | bug |
+| `go/security/exec-command-var` | `review-go` | security |
+| `go/security/sql-string-concat` | `review-go` | security |
+| `go/security/ssrf-unvalidated-url` | `review-go` | security |
+| `go/security/tls-insecure-skip-verify` | `review-go` | security |
+| `go/slop/bool-if-return` | `review-go` | slop |
+| `go/slop/deep-nesting` | `review-go` | slop |
+| `go/slop/else-after-return` | `review-go` | slop |
+| `go/slop/redundant-bool-compare` | `review-go` | slop |
+| `go/slop/restating-comment` | `review-go` | slop |
+| `jvm/bug/coroutine-global-scope` | `review-jvm` | bug |
+| `jvm/security/command-injection` | `review-jvm` | security |
+| `jvm/security/insecure-deserialization` | `review-jvm` | security |
+| `jvm/slop/debug-leftover` | `review-jvm` | slop |
+| `py/bug/bare-except` | `review-python` | bug |
+| `py/bug/mutable-default-arg` | `review-python` | bug |
+| `py/bug/ruff-diagnostic` | `review-python` | bug |
+| `py/security/eval-exec` | `review-python` | security |
+| `py/security/ruff-security` | `review-python` | security |
+| `py/security/sql-fstring` | `review-python` | security |
+| `py/security/subprocess-shell-true` | `review-python` | security |
+| `py/security/unsafe-deserialization` | `review-python` | security |
+| `py/slop/none-equality` | `review-python` | slop |
+| `py/slop/redundant-bool-compare` | `review-python` | slop |
+| `repo/bug/gha-secrets-in-if` | `review-repo` | bug |
+| `repo/bug/unpinned-dependency` | `review-repo` | bug |
+| `repo/security/docker-latest-tag` | `review-repo` | security |
+| `repo/security/docker-remote-add` | `review-repo` | security |
+| `repo/security/docker-root-user` | `review-repo` | security |
+| `repo/security/env-secret-committed` | `review-repo` | security |
+| `repo/security/gha-missing-permissions` | `review-repo` | security |
+| `repo/security/gha-script-injection` | `review-repo` | security |
+| `repo/security/hardcoded-secret` | `review-repo` | security |
+| `repo/security/iac-public-cidr` | `review-repo` | security |
+| `repo/security/k8s-privileged` | `review-repo` | security |
+| `rust/bug/clippy-diagnostic` | `review-rust` | bug |
+| `rust/bug/unwrap-in-prod` | `review-rust` | bug |
+| `rust/security/insecure-tls` | `review-rust` | security |
+| `rust/security/unsafe-without-safety` | `review-rust` | security |
+| `rust/slop/broad-allow-lint` | `review-rust` | slop |
+| `shell/bug/cd-without-exit` | `review-shell` | bug |
+| `shell/bug/unquoted-var-expansion` | `review-shell` | bug |
+| `shell/security/actions-unpinned-uses` | `review-shell` | security |
+| `shell/security/actions-write-all` | `review-shell` | security |
+| `shell/security/eval-var` | `review-shell` | security |
+| `shell/security/pipe-to-shell` | `review-shell` | security |
+| `shell/security/unquoted-rm-var` | `review-shell` | security |
+| `shell/slop/missing-strict-mode` | `review-shell` | slop |
+| `ts/bug/empty-catch` | `review-ts` | bug |
+| `ts/bug/eslint-diagnostic` | `review-ts` | bug |
+| `ts/bug/missing-radix` | `review-ts` | bug |
+| `ts/bug/non-strict-equality` | `review-ts` | bug |
+| `ts/security/child-process-exec` | `review-ts` | security |
+| `ts/security/dom-xss` | `review-ts` | security |
+| `ts/security/eval-call` | `review-ts` | security |
+| `ts/slop/explicit-any` | `review-ts` | slop |
+| `ts/slop/redundant-boolean` | `review-ts` | slop |
+| **Total** | **74 rules** | |
+<!-- END GENERATED RULE OWNERSHIP -->
 
 ## Test evidence
 
@@ -221,21 +318,51 @@ capability matrix explicitly marks them as core-only:
 
 ## Registry drift and unsupported-looking claims
 
-The app registry is not a complete mirror of app metadata:
+At `bc38667` the registry was not a complete mirror of app metadata. Phase 8.2
+closed the drift:
 
-- `review-repo` advertises `.yml` and `.yaml` in its manifest/`Describe`, but
-  `internal/apps/registry.json` lists only `.env`, `.tf`, and `.tfvars` for that
-  app. This is the only extension drift at `bc38667`. Because `review-repo` is
-  optional, `apps doctor` does not flag it.
-- The registry records extensions, not app file patterns, so `review-shell`'s
-  Dockerfile/workflow claims and `review-repo`'s manifest patterns are not
-  represented there.
-- `apps doctor` checks required-app presence and discovery diagnostics. It does
-  **not** compare manifest rules with `Describe`, compare registry extensions
-  with app claims, detect overlapping file patterns, or require per-rule tests.
-- The conformance test checks name and version plus one rule. It does not assert
-  that the manifest rule set equals the `Describe` rule set, even though they
-  currently match for all nine apps.
+- `review-repo` advertised `.yml` and `.yaml` in its manifest/`Describe` while
+  `internal/apps/registry.json` listed only `.env`, `.tf`, and `.tfvars`. The
+  registry now lists all five extensions. Because `review-repo` is optional,
+  `apps doctor` did not flag this before; the new parity check does.
+- `RegistryEntry` now records `file_patterns` as well as extensions, so the
+  `review-shell` Dockerfile/workflow claims and the `review-repo` patterns are in
+  the registry.
+- `apps doctor` now checks registry parity in both directions, manifest versus
+  `Describe` rule sets, rule ID shape, and duplicate rule IDs across apps.
+- `RegistryExemptions` in `internal/apps/parity.go` is the only way to keep a
+  manifest claim out of the registry. Every entry needs a written reason, and
+  `TestRegistryExemptionsHaveReasons` fails when an entry is stale. The list is
+  empty today.
+- The conformance test now asserts that the manifest rule set equals the
+  `Describe` rule set for each app, not only name, version and one rule.
+
+## Phase 8.2 enforcement
+
+| Exit check | Where it is enforced |
+| :--- | :--- |
+| `go test ./internal/apps -run 'Parity\|Registry\|Ownership'` passes | `internal/apps/parity_test.go`, `internal/apps/ownership_test.go` |
+| `apps doctor` fails on injected parity or registry drift | `TestRunAppsDoctorFailsOnInjectedDrift` |
+| The docs table lists one owner per rule | `TestOwnershipTableMatchesDocs` |
+| No duplicate rule ID exists across apps | `TestOwnershipRuleIDsAreUnique`, `CheckParity`, `apps doctor` |
+| Every registry exemption has a written reason | `TestRegistryExemptionsHaveReasons` |
+
+`internal/apps/ownership_test.go` holds the built-in overlap allowlist. Each row
+names a built-in rule, its app owner, and a retirement state. The test fails when
+a built-in rule has the same name as an app rule slug and has no row, or when a
+row names a rule that no longer exists.
+
+Limits of this enforcement:
+
+- Semantic overlaps with different names, such as `sql-injection` and
+  `go/security/sql-string-concat`, are hand-written rows. No test can infer them.
+  The Phase 8.4 fixtures must prove them before Phase 8.5 retires the built-ins.
+- The manifest/`Describe` rule-set check in `TestLanguageAppsConformance` does
+  not run on Windows, because that test has `//go:build !windows`. The same check
+  runs on every platform through `apps doctor` and `CheckParity`.
+- `apps doctor` compares installed apps with the manifests built into the CLI.
+  A stale app binary therefore fails doctor, and the message asks for a rebuild
+  or an upgrade.
 
 ## Changes since the first inventory (`e59eeb8`)
 
@@ -248,16 +375,18 @@ The app registry is not a complete mirror of app metadata:
   `ts/security/dom-xss`).
 - `review-ts` counts **10 extensions** here; the first table said 8. The manifest
   and registry agree on the current 10.
-- Registry drift is unchanged: only `review-repo` `.yml`/`.yaml`.
+- Registry drift at `bc38667`: only `review-repo` `.yml`/`.yaml`. Phase 8.2 fixed
+  it: `registry.json` now lists all five `review-repo` extensions and the file
+  patterns of both `review-repo` and `review-shell`.
 - Manifest/`Describe` parity is still exact for all nine apps.
 - The `review-repo` / `review-shell` route overlap is unchanged.
 - No `testdata` fixture directories exist.
 
 ## Phase 8.2 implications
 
-1. Add an ownership assertion: manifest rules == `Describe` rules, rule IDs are
-   globally unique, and each app's declared extensions are represented in the
-   registry or explicitly exempt.
+1. ~~Add an ownership assertion: manifest rules == `Describe` rules, rule IDs
+   are globally unique, and each app's declared extensions are represented in
+   the registry or explicitly exempt.~~ Done in #229.
 2. Resolve `review-repo`/`review-shell` route overlap and decide whether each
    workflow/Dockerfile concern has one owner or intentionally split rules.
 3. Retire built-in language rules only after differential fixtures show the app
