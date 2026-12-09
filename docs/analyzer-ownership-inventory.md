@@ -46,7 +46,8 @@ Counting rules:
   `parity_test.go` and `route_ownership_test.go` are owner lists and injected
   drift, not evidence that a rule runs. The route fixture under
   `internal/apps/testdata/route-overlap` does run rules, but one file covers
-  many rules, so it is not a per-rule case.
+  many rules, so it is not a per-rule case. The per-rule fixtures under
+  `internal/apps/testdata/rules` are counted separately in Phase 8.4 below.
 - Rules with no direct reference can be listed with:
 
 ```bash
@@ -204,9 +205,10 @@ go test ./internal/apps -run TestOwnershipTableMatchesDocs -update-ownership-doc
 
 ## Test evidence
 
-`TestLanguageAppsConformance` is a smoke test: one clean input and one bad input
-per app, asserting one named rule. It asserts **9 of 74 app rules** and has
-`//go:build !windows`, so it does not run on Windows.
+`TestLanguageAppsConformance` is a binary handshake test: build, `Describe`,
+one clean input, one bad input with decoded findings, and malformed stdin per
+app. It asserts no individual rule; per-rule firing moved to
+`TestRuleFixtures`. It no longer has a Windows build tag.
 
 The table counts direct rule-ID references in `internal/apps/**/*_test.go`. It
 does not claim line coverage, and it does not count a rule as tested unless its
@@ -225,13 +227,15 @@ ID appears in a test.
 | `review-dart` | 7 | 1 | 4 | 4 | 3 |
 | **Total** | **74** | **9** | **26** | **33** | **41** |
 
-There are **0 per-rule fixture directories** under `internal/apps`.
-`testdata/route-overlap` is a route fixture, not a per-rule case: it proves that
-14 of the 74 rules fire once on a contested path, with no per-rule positive and
-negative pair. The legacy `testdata/fixtures` tree holds fixtures for some
-built-in rules, not for app rules. This is an evidence gap, not proof that the 41
-rules are broken. Phase 8.4 should add positive and negative fixtures per rule
-before Phase 8.5 retires anything.
+Phase 8.4 added **74 per-rule fixture directories** under
+`internal/apps/testdata/rules`. Every declared rule now has a positive and a
+negative fixture, and `TestRuleFixtureCoverage` fails below 74/74. The direct
+reference counts above stay useful: they show which rules appear in hand-written
+Go tests, not which rules the fixture suite exercises.
+
+`testdata/route-overlap` remains a route fixture, not a per-rule case. The
+legacy `testdata/fixtures` tree holds fixtures for some built-in rules, not for
+app rules.
 
 ### Rules with no direct test reference
 
@@ -427,6 +431,56 @@ Limits of this enforcement:
   the rules that must fire on `internal/apps/testdata/route-overlap/**`. This
   keeps the repo review gate green without hiding a real defect.
 
+## Phase 8.4 rule fixtures
+
+Layout:
+
+```
+internal/apps/testdata/rules/<app>/<bug|security|slop>/<slug>/
+    positive.<suffix>
+    negative.<suffix>
+```
+
+`TestRuleFixtures` walks the tree, maps the path to a rule ID, and runs the
+owning app in process. The positive file must make that rule fire. The negative
+file must not. No app binary is built, so the suite runs on Linux, macOS and
+Windows. The suffix selects the path the app sees: `go`, `ts`, `py`, `sh`, `rs`,
+`c`, `cpp`, `java`, `kt` and `dart` give `fixture.<suffix>`. The special suffixes
+`Dockerfile`, `workflow.yml`, `workflow.yaml`, `env`, `package.json`,
+`requirements.txt` and `tf` give the paths that file-pattern rules need.
+
+Two rules need more than a file:
+
+- `go/bug/vet-diagnostic` runs in a temporary Go module with `go.mod`, and the
+test calls the app in `audit` mode so `go vet` runs. It needs the Go toolchain.
+- `ts/bug/eslint-diagnostic`, `py/bug/ruff-diagnostic`,
+  `py/security/ruff-security` and `rust/bug/clippy-diagnostic` call external
+tools. The test puts a deterministic stub for `eslint`, `ruff` or `cargo` on
+  `PATH`. This proves that the wrapper maps tool output to the rule. It does not
+test the third-party tool.
+
+Evidence:
+
+| Exit check | Where it is enforced |
+| :--- | :--- |
+| 100% of declared rules have a positive and a negative fixture | `TestRuleFixtureCoverage` prints owned / declared / with fixtures and fails below 74/74 |
+| Conformance asserts every declared rule | Rule firing moved to `TestRuleFixtures`; conformance keeps the binary handshake and manifest/`Describe` equality |
+| A coverage test fails below 100% | `TestRuleFixtureCoverage` |
+| Windows is covered, or the limit is documented | The `!windows` build tag is removed; the suite is in-process and cross-platform |
+| No rule is removed to make the count pass | `TestRuleFixtureCoverage` fails on an undeclared or missing rule, and no rule was removed |
+
+Negative controls: `TestRuleFixtureCoverageRejectsMissingPair` proves a missing
+fixture fails, and `TestRuleFixtureRunnerRejectsNonFiringPositive` proves a
+positive fixture that does not fire fails.
+
+Limits:
+
+- The wrapper fixtures test the app's parsing and mapping code with stubbed
+tools, not the real eslint, ruff or cargo clippy.
+- A fixture proves that a rule can fire once. It is not a fuzz or boundary test.
+- `go/bug/vet-diagnostic` and the wrapper rules need tools on `PATH`; the Go
+toolchain is present in CI, and the stubs are created by the test.
+
 ## Changes since the first inventory (`e59eeb8`)
 
 - Declared rules: **73 → 74**. `go/bug/ignored-error` is the only added rule, so
@@ -447,6 +501,9 @@ Limits of this enforcement:
 - Phase 8.3 added the first fixture tree under `internal/apps`:
   `testdata/route-overlap`. It is not a per-rule case, so the direct-reference
   counts do not change.
+- Phase 8.4 added `testdata/rules` with 74 positive/negative pairs, moved rule
+  assertions out of the conformance test, and removed its Windows build tag.
+  The direct-reference counts still describe hand-written tests only.
 
 ## Phase 8.2 implications
 
@@ -458,9 +515,9 @@ Limits of this enforcement:
    Done in #236: both claims stay, and each rule family has one owner.
 3. Retire built-in language rules only after differential fixtures show the app
    reports the same defect with a stable, documented identity (8.5).
-4. Add per-rule fixtures for the 41 rules with no direct reference, starting with
-   security and C/C++/JVM/Rust rules that currently depend only on smoke tests
-   (8.4).
+4. ~~Add per-rule fixtures for the 41 rules with no direct reference, starting
+   with security and C/C++/JVM/Rust rules that currently depend only on smoke
+   tests.~~ Done in #228: 74/74 rules have a positive and a negative fixture.
 5. Add direct Fix fixtures for `review-repo` and `review-shell` (8.6).
 6. Keep legacy-only rules until their app equivalents exist; do not delete broad
    built-in security/slop coverage as part of a Go-only migration.

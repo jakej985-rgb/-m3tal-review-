@@ -1,0 +1,9 @@
+name: triage
+on: issues
+permissions:
+  contents: read
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "new issue"

@@ -1,0 +1,3 @@
+void list() {
+    system("ls");
+}

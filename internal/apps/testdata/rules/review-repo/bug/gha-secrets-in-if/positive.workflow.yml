@@ -1,0 +1,10 @@
+name: deploy
+on: push
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: secrets.DEPLOY_KEY != ''
+    steps:
+      - run: ./deploy.sh
