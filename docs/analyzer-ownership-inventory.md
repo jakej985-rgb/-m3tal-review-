@@ -423,6 +423,9 @@ Limits of this enforcement:
   stay disjoint.
 - The fixture calls `apps.Route` and then both apps in process. It does not
   build the app binaries; `TestLanguageAppsConformance` covers the binary path.
+- The fixtures hold deliberate defects, so `.m3tal-review-policy.json` disables
+  the rules that must fire on `internal/apps/testdata/route-overlap/**`. This
+  keeps the repo review gate green without hiding a real defect.
 
 ## Changes since the first inventory (`e59eeb8`)
 

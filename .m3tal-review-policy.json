@@ -10,6 +10,27 @@
       "high-entropy-secret": { "enabled": false },
       "secret-material": { "enabled": false }
     },
+    "internal/apps/testdata/route-overlap/**": {
+      "repo/bug/gha-secrets-in-if": { "enabled": false },
+      "repo/security/docker-latest-tag": { "enabled": false },
+      "repo/security/docker-remote-add": { "enabled": false },
+      "repo/security/docker-root-user": { "enabled": false },
+      "repo/security/gha-missing-permissions": { "enabled": false },
+      "repo/security/gha-script-injection": { "enabled": false },
+      "repo/security/hardcoded-secret": { "enabled": false },
+      "repo/security/k8s-privileged": { "enabled": false },
+      "shell/bug/unquoted-var-expansion": { "enabled": false },
+      "shell/security/actions-unpinned-uses": { "enabled": false },
+      "shell/security/actions-write-all": { "enabled": false },
+      "shell/security/eval-var": { "enabled": false },
+      "shell/security/pipe-to-shell": { "enabled": false },
+      "shell/security/unquoted-rm-var": { "enabled": false },
+      "actions-script-injection": { "enabled": false },
+      "code-slop": { "enabled": false },
+      "exposed-secret": { "enabled": false },
+      "high-entropy-secret": { "enabled": false },
+      "secret-material": { "enabled": false }
+    },
     "internal/cli/rules_doc.go": {
       "pipe-to-shell": { "enabled": false },
       "websocket-origin": { "enabled": false },
