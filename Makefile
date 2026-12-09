@@ -1,4 +1,4 @@
-.PHONY: build build-apps test vet fmt bench bench-audit bench-jobs lint check release release-all checksums sbom verify-reproducible clean audit audit-sec audit-slop
+.PHONY: build build-apps test vet fmt bench bench-audit bench-jobs lint check phase8-check release release-all checksums sbom verify-reproducible clean audit audit-sec audit-slop
 
 BUILD_FLAGS = -trimpath -ldflags="-s -w -buildid="
 APP_CMDS = m3tal-review-cpp m3tal-review-dart m3tal-review-go m3tal-review-jvm m3tal-review-python m3tal-review-repo m3tal-review-rust m3tal-review-shell m3tal-review-ts
@@ -35,6 +35,9 @@ bench-jobs:
 	@./scripts/bench-jobs.sh "$(JOBS_SWEEP_REPO)" "$(JOBS_SWEEP_REPS)"
 
 check: fmt vet build test
+
+phase8-check:
+	bash scripts/phase8-check.sh
 
 audit:
 	go run ./cmd/m3tal-review audit

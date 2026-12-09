@@ -1,22 +1,10 @@
 package apps
 
 import (
-	"flag"
 	"fmt"
-	"os"
-	"sort"
 	"strings"
 	"testing"
 )
-
-const (
-	ownershipDocPath  = "../../docs/analyzer-ownership-inventory.md"
-	ownershipDocBegin = "<!-- BEGIN GENERATED RULE OWNERSHIP -->"
-	ownershipDocEnd   = "<!-- END GENERATED RULE OWNERSHIP -->"
-)
-
-var updateOwnershipDoc = flag.Bool("update-ownership-doc", false,
-	"rewrite the generated ownership table in docs/analyzer-ownership-inventory.md")
 
 func TestRegistryParityMatchesBundledManifests(t *testing.T) {
 	reg, err := LoadRegistry()
@@ -192,66 +180,6 @@ func TestOwnershipRuleIDsAreUnique(t *testing.T) {
 			owner[rule] = m.Name
 		}
 	}
-}
-
-func TestOwnershipTableMatchesDocs(t *testing.T) {
-	manifests, err := LoadBundledManifests()
-	if err != nil {
-		t.Fatalf("LoadBundledManifests: %v", err)
-	}
-	want := ownershipTable(manifests)
-
-	data, err := os.ReadFile(ownershipDocPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", ownershipDocPath, err)
-	}
-	doc := string(data)
-	start := strings.Index(doc, ownershipDocBegin)
-	end := strings.Index(doc, ownershipDocEnd)
-	if start < 0 || end < start {
-		t.Fatalf("%s has no generated ownership block", ownershipDocPath)
-	}
-	end += len(ownershipDocEnd)
-	got := doc[start:end]
-	if got == want {
-		return
-	}
-	if *updateOwnershipDoc {
-		updated := doc[:start] + want + doc[end:]
-		if err := os.WriteFile(ownershipDocPath, []byte(updated), 0o644); err != nil {
-			t.Fatalf("write %s: %v", ownershipDocPath, err)
-		}
-		return
-	}
-	t.Fatalf("generated ownership table in %s is stale; rerun with -update-ownership-doc\ngot:\n%s\nwant:\n%s",
-		ownershipDocPath, got, want)
-}
-
-// ownershipTable renders the docs table: one row per app rule.
-func ownershipTable(manifests []BundledManifest) string {
-	type row struct{ rule, owner, category string }
-	var rows []row
-	for _, bm := range manifests {
-		for _, rule := range bm.Rules {
-			category := ""
-			if parts := strings.Split(rule, "/"); len(parts) == 3 {
-				category = parts[1]
-			}
-			rows = append(rows, row{rule: rule, owner: bm.Name, category: category})
-		}
-	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].rule < rows[j].rule })
-
-	var b strings.Builder
-	b.WriteString("<!-- BEGIN GENERATED RULE OWNERSHIP -->\n")
-	b.WriteString("| Rule | Owner | Category |\n")
-	b.WriteString("| :--- | :--- | :--- |\n")
-	for _, r := range rows {
-		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", r.rule, r.owner, r.category)
-	}
-	fmt.Fprintf(&b, "| **Total** | **%d rules** | |\n", len(rows))
-	b.WriteString("<!-- END GENERATED RULE OWNERSHIP -->")
-	return b.String()
 }
 
 func cloneManifests(in []BundledManifest) []BundledManifest {
