@@ -99,8 +99,9 @@ go run ./cmd/m3tal-review list-rules | grep -c '^  [a-z]'
 - Registered and retired built-in counts are in the generated coverage block
   below. Phase 8.5 retired the duplicates it could prove; see
   `docs/migration-phase8.md`.
-- `review-go`, `review-repo` and `review-shell` advertise `fix`. All three have
-  direct Fix tests: a patch case and a refusal case.
+- `review-go`, `review-repo` and `review-shell` advertise `fix`. `review-go` has
+  two patch cases; `review-repo` and `review-shell` each have a patch case and a
+  refusal case.
 
 ## App inventory
 
@@ -218,11 +219,11 @@ Direct rule-ID references in hand-written Go tests are not a coverage claim.
 The counting command above prints them; per-app declared and fixture counts are
 in the generated coverage block.
 
-Phase 8.4 added **74 per-rule fixture directories** under
-`internal/apps/testdata/rules`. Every declared rule now has a positive and a
-negative fixture, and `TestRuleFixtureCoverage` fails below 74/74. The direct
-reference counts above stay useful: they show which rules appear in hand-written
-Go tests, not which rules the fixture suite exercises.
+Phase 8.4 added a per-rule fixture directory under
+`internal/apps/testdata/rules` for every declared rule. Each rule has a positive
+and a negative fixture, and `TestRuleFixtureCoverage` fails when a rule has no
+fixture. The fixture suite, not a hand-written reference, is the coverage
+evidence.
 
 `testdata/route-overlap` remains a route fixture, not a per-rule case. The
 legacy `testdata/fixtures` tree holds fixtures for some built-in rules, not for
@@ -321,7 +322,7 @@ Core-only in Phase 8.5 (kept active, with a reason):
 | `sql-injection` | Also covers PHP, Java, C# and JavaScript SQL sinks. |
 | `dangerous-eval` | Also covers languages without an app owner, such as PHP, Java, C# and Ruby. |
 | `unsafe-deserialization` | Also covers PHP, JavaScript, C# and Java loaders. |
-| `cross-site-scripting` | Also covers Vue, Svelte and Angular template syntax the apps do not parse. |
+| `cross-site-scripting` | Also covers Vue, Svelte and inline template syntax; the TS app does not run template-syntax checks. |
 | `debug-leftover` | Also covers Go, JavaScript and TypeScript debug output. |
 | `command-injection` | Also covers Go, Python, JavaScript, C# and PHP command execution. |
 | `ssrf` | Also covers Python, JavaScript and TypeScript URL fetches. |
@@ -466,7 +467,7 @@ Evidence:
 
 | Exit check | Where it is enforced |
 | :--- | :--- |
-| 100% of declared rules have a positive and a negative fixture | `TestRuleFixtureCoverage` prints owned / declared / with fixtures and fails below 74/74 |
+| 100% of declared rules have a positive and a negative fixture | `TestRuleFixtureCoverage` prints owned / declared / with fixtures and fails when a declared rule has no fixture |
 | Conformance asserts every declared rule | Rule firing moved to `TestRuleFixtures`; conformance keeps the binary handshake and manifest/`Describe` equality |
 | A coverage test fails below 100% | `TestRuleFixtureCoverage` |
 | Windows is covered, or the limit is documented | The `!windows` build tag is removed; the suite is in-process and cross-platform |
@@ -553,8 +554,9 @@ Limits:
 - Phase 8.3 added the first fixture tree under `internal/apps`:
   `testdata/route-overlap`. It is not a per-rule case, so the direct-reference
   counts do not change.
-- Phase 8.6 added direct Fix tests for `review-repo` and `review-shell`. All
-  three apps that advertise `fix` now have a patch case and a refusal case.
+- Phase 8.6 added direct Fix tests for `review-repo` and `review-shell`.
+  `review-repo` and `review-shell` each have a patch case and a refusal case;
+  `review-go` has two patch cases.
 - Phase 8.5 retired the built-in duplicates that passed differential parity and
   kept the wider-scope rules core-only with reasons. The JVM deserialization app
   rule now reports the `readObject` sink line, which matches the retired
@@ -575,8 +577,10 @@ Limits:
    reports the same defect with a stable, documented identity (8.5).
 4. ~~Add per-rule fixtures for the 41 rules with no direct reference, starting
    with security and C/C++/JVM/Rust rules that currently depend only on smoke
-   tests.~~ Done in #228: 74/74 rules have a positive and a negative fixture.
+   tests.~~ Done in #228: every declared rule has a positive and a negative
+   fixture.
 5. ~~Add direct Fix fixtures for `review-repo` and `review-shell`.~~ Done in
-   #231: each app has a patch case and a refusal case.
+   #231: `review-repo` and `review-shell` each have a patch case and a refusal
+   case.
 6. Keep legacy-only rules until their app equivalents exist; do not delete broad
    built-in security/slop coverage as part of a Go-only migration.

@@ -220,7 +220,6 @@ for the complete catalog and `m3tal-review explain <rule>` for remediation detai
 ### Supply Chain, CI & Infrastructure
 | Rule | Detects |
 | --- | --- |
-| `unpinned-action` | GitHub Actions pinned to mutable branch/tag refs instead of SHAs. |
 | `pull-request-target` | `pull_request_target` trigger running untrusted code with write access. |
 | `actions-script-injection` | GitHub context interpolated directly into workflow `run:` or `script:` blocks. |
 | `pipe-to-shell` | `curl | sh` style install scripts and insecure download pipes. |

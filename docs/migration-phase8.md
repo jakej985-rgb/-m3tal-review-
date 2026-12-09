@@ -26,8 +26,9 @@ current value for each ID.
   replacement ID is in the table above.
 - A suppression or policy entry that names a removed ID no longer suppresses the
   defect. Point the entry at the replacement ID.
-- Reviews no longer report one defect twice when the built-in and the app owner
-  both fired on it.
+- For the six retired rules, a review no longer reports one defect twice when the
+  built-in and the app owner both fired on it. The 17 core-only rules still
+  overlap by design.
 
 ## Why there is no deprecation window
 

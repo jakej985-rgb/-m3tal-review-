@@ -11,7 +11,7 @@ var (
 	rePipeShell  = regexp.MustCompile(`\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(sh|bash|zsh|dash)\b`)
 	reUnquotedRM = regexp.MustCompile(`\brm\s+-[^\n]*r[^\n]*\s+\$[A-Za-z_][A-Za-z0-9_]*`)
 	reEvalVar    = regexp.MustCompile(`\beval\b[^#\n]*\$[A-Za-z_{]`)
-	reWriteAll   = regexp.MustCompile(`^\s*permissions\s*:\s*write-all\s*$`)
+	reWriteAll   = regexp.MustCompile(`^\s*permissions\s*:\s*write-all(?:\s*#.*)?\s*$`)
 	reUses       = regexp.MustCompile(`^\s*(?:-\s*)?uses\s*:\s*([^@\s]+)@([^\s#]+)`)
 	reSHA40      = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 )

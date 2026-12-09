@@ -15,7 +15,7 @@ var (
 	rePublicCIDR    = regexp.MustCompile(`["']0\.0\.0\.0/0["']`)
 	reGHAScriptInj  = regexp.MustCompile(`\$\{\{\s*(?:github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label)|comment\.body|review\.body|head_commit\.(?:message|author\.(?:name|email))|commits\[[0-9]+\]\.(?:message|author\.(?:name|email))|discussion\.(?:title|body)|workflow_run\.head_branch)|github\.head_ref|inputs\.[A-Za-z0-9_]+)\s*\}\}`)
 	reDockerFrom    = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--platform=\S+\s+)?([^\s]+)(?:\s+AS\s+([^\s#]+))?`)
-	reDockerRoot    = regexp.MustCompile(`(?i)^\s*USER\s+(?:root|0)\s*$`)
+	reDockerRoot    = regexp.MustCompile(`(?i)^\s*USER\s+(?:root|0)(?:\s*#.*)?\s*$`)
 	reDockerAddURL  = regexp.MustCompile(`(?i)^\s*ADD\s+https?://`)
 	reK8sPrivileged = regexp.MustCompile(`^\s*(?:privileged|hostNetwork)\s*:\s*true\b`)
 )
