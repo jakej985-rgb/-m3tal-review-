@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: ["**"]
 
+# A branch push and its pull request resolve to the same group, so only the
+# newest run continues. Without this, both events run the full matrix and the
+# older run can be cancelled mid-flight for runner capacity.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Test & Build (${{ matrix.os }})
