@@ -8,8 +8,9 @@ import (
 )
 
 var (
-	reDeser = regexp.MustCompile(`\b(ObjectInputStream|XMLDecoder)\s*\(`)
-	reExec  = regexp.MustCompile(`Runtime\.getRuntime\(\)\.exec\s*\(`)
+	reDeser    = regexp.MustCompile(`\b(ObjectInputStream|XMLDecoder)\s*\(`)
+	readObject = regexp.MustCompile(`\.\s*readObject\s*\(`)
+	reExec     = regexp.MustCompile(`Runtime\.getRuntime\(\)\.exec\s*\(`)
 )
 
 // Rules returns all JVM security detector metadata.
@@ -24,6 +25,8 @@ func Rules() []protocol.RuleInfo {
 func Analyze(filePath, content string, lines []string, allowed func(int) bool) []protocol.Finding {
 	var out []protocol.Finding
 	hasFilter := strings.Contains(content, "ObjectInputFilter")
+	deserLine, deserEvidence := 0, ""
+	readLine, readEvidence := 0, ""
 	for i, raw := range lines {
 		lineNum := i + 1
 		if !allowed(lineNum) {
@@ -33,12 +36,11 @@ func Analyze(filePath, content string, lines []string, allowed func(int) bool) [
 		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
 			continue
 		}
-		if reDeser.MatchString(raw) && !hasFilter {
-			out = append(out, protocol.Finding{
-				Rule: "jvm/security/insecure-deserialization", Category: protocol.CategorySecurity, Severity: protocol.SeverityCritical, Confidence: protocol.ConfidenceHigh,
-				File: filePath, Line: lineNum, Message: "Unsafe Java deserialization without ObjectInputFilter",
-				Evidence: trimmed, Remediation: "Use JSON/Protobuf or configure a strict ObjectInputFilter.",
-			})
+		if reDeser.MatchString(raw) && !hasFilter && deserLine == 0 {
+			deserLine, deserEvidence = lineNum, trimmed
+		}
+		if readObject.MatchString(raw) && readLine == 0 {
+			readLine, readEvidence = lineNum, trimmed
 		}
 		if reExec.MatchString(raw) {
 			out = append(out, protocol.Finding{
@@ -47,6 +49,20 @@ func Analyze(filePath, content string, lines []string, allowed func(int) bool) [
 				Evidence: trimmed, Remediation: "Use ProcessBuilder with a fixed argument list.",
 			})
 		}
+	}
+	// Point at the readObject sink when there is one; otherwise at the stream
+	// constructor. The built-in rule reports the sink, so this keeps the line
+	// stable when the built-in is retired.
+	line, evidence := deserLine, deserEvidence
+	if readLine != 0 {
+		line, evidence = readLine, readEvidence
+	}
+	if line != 0 {
+		out = append(out, protocol.Finding{
+			Rule: "jvm/security/insecure-deserialization", Category: protocol.CategorySecurity, Severity: protocol.SeverityCritical, Confidence: protocol.ConfidenceHigh,
+			File: filePath, Line: line, Message: "Unsafe Java deserialization without ObjectInputFilter",
+			Evidence: evidence, Remediation: "Use JSON/Protobuf or configure a strict ObjectInputFilter.",
+		})
 	}
 	return out
 }
