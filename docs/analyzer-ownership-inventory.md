@@ -42,13 +42,18 @@ Counting rules:
 - `Describe` sets come from `Rules[].id` in the `apps list` JSON.
 - A **direct test reference** means the exact rule ID appears in a `*_test.go`
   file under `internal/apps`. Conformance references are counted in their own
-  column. No `testdata` directories exist under `internal/apps`; every test uses
-  inline strings.
+  column. Ownership metadata does not count: rule IDs in `ownership_test.go`,
+  `parity_test.go` and `route_ownership_test.go` are owner lists and injected
+  drift, not evidence that a rule runs. The route fixture under
+  `internal/apps/testdata/route-overlap` does run rules, but one file covers
+  many rules, so it is not a per-rule case.
 - Rules with no direct reference can be listed with:
 
 ```bash
 for id in $(jq -r '.rules[]' internal/apps/*/review-app.json); do
-  grep -rqF "\"$id\"" internal/apps --include='*_test.go' || echo "$id"
+  grep -rqF "\"$id\"" internal/apps --include='*_test.go' \
+    --exclude='ownership_test.go' --exclude='parity_test.go' \
+    --exclude='route_ownership_test.go' || echo "$id"
 done
 ```
 
@@ -220,10 +225,13 @@ ID appears in a test.
 | `review-dart` | 7 | 1 | 4 | 4 | 3 |
 | **Total** | **74** | **9** | **26** | **33** | **41** |
 
-There are **0 per-rule fixture directories** under `internal/apps`. The legacy
-`testdata/fixtures` tree holds fixtures for some built-in rules, not for app
-rules. This is an evidence gap, not proof that the 41 rules are broken. Phase 8.4 should add
-positive and negative fixtures per rule before Phase 8.5 retires anything.
+There are **0 per-rule fixture directories** under `internal/apps`.
+`testdata/route-overlap` is a route fixture, not a per-rule case: it proves that
+14 of the 74 rules fire once on a contested path, with no per-rule positive and
+negative pair. The legacy `testdata/fixtures` tree holds fixtures for some
+built-in rules, not for app rules. This is an evidence gap, not proof that the 41
+rules are broken. Phase 8.4 should add positive and negative fixtures per rule
+before Phase 8.5 retires anything.
 
 ### Rules with no direct test reference
 
@@ -273,10 +281,33 @@ route these paths through file patterns:
 | `.github/workflows/*.yml` | yes | yes |
 | `.github/workflows/*.yaml` | yes | yes |
 
-`Route` considers every app for every file, so these paths can be sent to both
-apps. Their rule sets differ, but both contain GitHub Actions and container
-concerns; this is a duplicate-analysis risk to resolve in 8.3 (#236), not a
-current finding that every file produces duplicates.
+Phase 8.3 (#236) measured this overlap and decided it. Both apps receive the
+paths, but each rule family on a contested path has one owner, and the two rule
+sets are disjoint, so one defect does not produce two findings.
+
+| Contested path | Owner | Rule family | Fixture evidence |
+| :--- | :--- | :--- | :--- |
+| `Dockerfile`, `Dockerfile.*` | `review-repo` | `repo/security/docker-latest-tag`, `repo/security/docker-root-user`, `repo/security/docker-remote-add`, `repo/security/hardcoded-secret` | `Dockerfile:1,2,3,7` |
+| `Dockerfile`, `Dockerfile.*` | `review-shell` | `shell/security/pipe-to-shell`, `shell/security/unquoted-rm-var`, `shell/security/eval-var`, `shell/bug/unquoted-var-expansion` | `Dockerfile:4,5,6,8` |
+| `Dockerfile`, `Dockerfile.*` | `review-shell` | `shell/bug/cd-without-exit` | exempt: the rule matches only a line that starts with `cd`, and a shell line in a Dockerfile starts with `RUN` |
+| `.github/workflows/*.yml`, `.github/workflows/*.yaml` | `review-repo` | `repo/bug/gha-secrets-in-if`, `repo/security/gha-script-injection`, `repo/security/gha-missing-permissions`, `repo/security/hardcoded-secret`, `repo/security/k8s-privileged` | `ci.yml:7,10,11`; `release.yaml:1`; `k8s-deploy.yaml:16` |
+| `.github/workflows/*.yml`, `.github/workflows/*.yaml` | `review-shell` | `shell/security/actions-write-all`, `shell/security/actions-unpinned-uses` | `ci.yml:3,9`; `release.yaml:7` |
+
+`repo/security/k8s-privileged` is content-gated: it needs `apiVersion:` and
+`kind:` lines. A workflow that embeds a pod spec in a `run:` block matches, so
+the rule stays in the workflow family and the fixture proves it fires once.
+
+Both claims stay, because neither app can drop one without losing a rule family.
+If `review-shell` stopped claiming `Dockerfile`, the four shell families above
+would not run on shell commands in `RUN` lines. If either app stopped claiming
+the workflow patterns, its Actions rules would not run. The manifests, file
+patterns and registry already express this split, so no claim changes.
+
+Evidence: `internal/apps/testdata/route-overlap` holds one defective Dockerfile,
+one clean Dockerfile and three workflows.
+`TestRouteOverlapFixturesReportEachDefectOnce` sends them through `apps.Route`,
+runs both apps on the files they receive, and asserts 16 findings: each expected
+rule once at its file and line, and every family above covered or exempted.
 
 ### Legacy built-in vs app ownership
 
@@ -364,6 +395,38 @@ Limits of this enforcement:
   A stale app binary therefore fails doctor, and the message asks for a rebuild
   or an upgrade.
 
+## Phase 8.3 route ownership
+
+| Exit check | Where it is enforced |
+| :--- | :--- |
+| A route table test fails when a path has two owners without an allowlist entry | `TestRouteOwnershipTable` in `internal/apps/route_ownership_test.go`; `TestRouteOwnershipTableRejectsInjectedOverlap` proves a new second owner and a missing reason both fail |
+| The overlap fixture shows one finding per defect | `TestRouteOverlapFixturesReportEachDefectOnce` over `internal/apps/testdata/route-overlap` |
+| No workflow or container rule family is silently dropped | The same test expands every allowlisted family and fails when a rule has neither a fixture finding nor an exemption with a written reason; `TestRouteOwnershipTable` fails when one family is listed under two apps |
+| The decision is written in the inventory | "Routing overlap" above, and this section |
+
+The route allowlist is a test table, not a production check: `apps doctor` does
+not compare routing claims with it.
+
+Limits of this enforcement:
+
+- `shell/bug/cd-without-exit` anchors on a line that starts with `cd`. A shell
+  line in a Dockerfile starts with `RUN`, so the rule cannot match. The family
+  table lists it as exempt with that reason. `shell/bug/unquoted-var-expansion`
+  can match `RUN cp $VAR`, so the fixture covers it.
+- A rule can only fire on a path when the file content passes its gate.
+  `repo/security/k8s-privileged` is the only gated rule on a contested path, and
+  the fixture covers it. `review-shell` slop rules are gated to `.sh`, `.bash`
+  and `.zsh` files, so they are not families on these paths.
+- The family table is hand-written. A new rule in both apps for the same defect
+  under different IDs is not detected, because no test can infer that the two
+  rules mean the same thing. The fixture is the evidence that the current sets
+  stay disjoint.
+- The fixture calls `apps.Route` and then both apps in process. It does not
+  build the app binaries; `TestLanguageAppsConformance` covers the binary path.
+- The fixtures hold deliberate defects, so `.m3tal-review-policy.json` disables
+  the rules that must fire on `internal/apps/testdata/route-overlap/**`. This
+  keeps the repo review gate green without hiding a real defect.
+
 ## Changes since the first inventory (`e59eeb8`)
 
 - Declared rules: **73 → 74**. `go/bug/ignored-error` is the only added rule, so
@@ -379,16 +442,20 @@ Limits of this enforcement:
   it: `registry.json` now lists all five `review-repo` extensions and the file
   patterns of both `review-repo` and `review-shell`.
 - Manifest/`Describe` parity is still exact for all nine apps.
-- The `review-repo` / `review-shell` route overlap is unchanged.
-- No `testdata` fixture directories exist.
+- The `review-repo` / `review-shell` route overlap is resolved in 8.3: both
+  claims stay, and each rule family on a contested path has one owner.
+- Phase 8.3 added the first fixture tree under `internal/apps`:
+  `testdata/route-overlap`. It is not a per-rule case, so the direct-reference
+  counts do not change.
 
 ## Phase 8.2 implications
 
 1. ~~Add an ownership assertion: manifest rules == `Describe` rules, rule IDs
    are globally unique, and each app's declared extensions are represented in
    the registry or explicitly exempt.~~ Done in #229.
-2. Resolve `review-repo`/`review-shell` route overlap and decide whether each
-   workflow/Dockerfile concern has one owner or intentionally split rules.
+2. ~~Resolve `review-repo`/`review-shell` route overlap and decide whether each
+   workflow/Dockerfile concern has one owner or intentionally split rules.~~
+   Done in #236: both claims stay, and each rule family has one owner.
 3. Retire built-in language rules only after differential fixtures show the app
    reports the same defect with a stable, documented identity (8.5).
 4. Add per-rule fixtures for the 41 rules with no direct reference, starting with

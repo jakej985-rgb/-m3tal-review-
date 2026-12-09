@@ -1,0 +1,16 @@
+name: deploy
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: apply
+        run: |
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: app
+          spec:
+            privileged: true

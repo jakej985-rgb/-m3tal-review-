@@ -1,0 +1,11 @@
+name: ci
+on: push
+permissions: write-all
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    if: secrets.DEPLOY_KEY != ''
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "${{ github.event.issue.title }}"
+      - run: echo "ghp_abcdefghijklmnopqrstuvwxyz1234"
