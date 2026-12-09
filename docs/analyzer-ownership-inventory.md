@@ -45,6 +45,31 @@ for id in $(jq -r '.rules[]' internal/apps/*/review-app.json); do
 done
 ```
 
+The tables are printed by these commands:
+
+```bash
+# Per-app rule counts
+jq -r '"\(.name) \(.rules|length)"' internal/apps/*/review-app.json
+
+# Totals: rules=74 conformance=9 app_tests=26 any=33 none=41
+python3 - <<'EOF'
+import glob, json
+rules = {d['name']: d['rules'] for f in glob.glob('internal/apps/*/review-app.json')
+         for d in [json.load(open(f))]}
+conf = open('internal/apps/conformance_test.go').read()
+tests = [open(p).read() for p in glob.glob('internal/apps/**/*_test.go', recursive=True)
+         if not p.endswith('conformance_test.go')]
+total = sum(map(len, rules.values()))
+c = sum(1 for rs in rules.values() for x in rs if x in conf)
+t = sum(1 for rs in rules.values() for x in rs if any(x in s for s in tests))
+anyref = sum(1 for rs in rules.values() for x in rs if x in conf or any(x in s for s in tests))
+print(f"rules={total} conformance={c} app_tests={t} any={anyref} none={total-anyref}")
+EOF
+
+# Built-in rule entries: 155
+go run ./cmd/m3tal-review list-rules | grep -c '^  [a-z]'
+```
+
 ## Baseline
 
 - **9 apps discovered**, all `review-app/1`, version `0.1.0`.
@@ -98,8 +123,9 @@ ID appears in a test.
 | `review-dart` | 7 | 1 | 4 | 4 | 3 |
 | **Total** | **74** | **9** | **26** | **33** | **41** |
 
-There are **0 per-rule fixture directories** under `internal/apps`. This is an
-evidence gap, not proof that the 41 rules are broken. Phase 8.4 should add
+There are **0 per-rule fixture directories** under `internal/apps`. The legacy
+`testdata/fixtures` tree holds fixtures for some built-in rules, not for app
+rules. This is an evidence gap, not proof that the 41 rules are broken. Phase 8.4 should add
 positive and negative fixtures per rule before Phase 8.5 retires anything.
 
 ### Rules with no direct test reference
@@ -132,8 +158,8 @@ positive and negative fixtures per rule before Phase 8.5 retires anything.
 
 `review-go` has direct Fix coverage in `TestRunFix` and
 `TestRunFixMultilineBoolCompare`. `review-repo` and `review-shell` implement
-`Fix`, and the shared CLI supports `--fix`, but neither app has a test that
-calls it. Add direct Fix fixtures for both before treating the advertised
+`Fix`, and the standalone app CLI (`internal/apps/appcli`) supports `--fix`; the
+main `review` command does not. Neither app has a test that calls its Fix path. Add direct Fix fixtures for both before treating the advertised
 capability as regression-tested (#231).
 
 ## Duplicate ownership
@@ -213,10 +239,13 @@ The app registry is not a complete mirror of app metadata:
 
 ## Changes since the first inventory (`e59eeb8`)
 
-- Declared rules: **73 → 74**. Go gained `go/security/tls-insecure-skip-verify`,
-  so `review-go` is 16 rules, not 15.
-- Direct test references: **33 of 74**. Rules with no direct reference: **41**,
-  including the new Go rule.
+- Declared rules: **73 → 74**. `go/bug/ignored-error` is the only added rule, so
+  `review-go` is 16 rules, not 15.
+- Direct test references: **33 of 74**. Rules with no direct reference: **41**.
+  Since the first inventory, three rules entered that set
+  (`dart/bug/empty-catch`, `go/security/tls-insecure-skip-verify`,
+  `shell/security/pipe-to-shell`) and two left it (`ts/bug/empty-catch`,
+  `ts/security/dom-xss`).
 - `review-ts` counts **10 extensions** here; the first table said 8. The manifest
   and registry agree on the current 10.
 - Registry drift is unchanged: only `review-repo` `.yml`/`.yaml`.
