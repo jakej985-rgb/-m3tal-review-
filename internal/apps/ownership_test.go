@@ -28,7 +28,7 @@ var legacyOverlaps = []legacyOverlap{
 	{
 		Builtin:    "jvm-coroutine-leak",
 		Owners:     []string{"jvm/bug/coroutine-global-scope"},
-		Retirement: "retired: differential parity in TestDifferentialParity; the app owner claims the same files",
+		Retirement: "core-only: the app only matches GlobalScope launches; the built-in also matches Executor thread pools",
 	},
 	{
 		Builtin:    "jvm-insecure-deserialization",
@@ -88,7 +88,7 @@ var legacyOverlaps = []legacyOverlap{
 	{
 		Builtin:    "actions-script-injection",
 		Owners:     []string{"repo/security/gha-script-injection"},
-		Retirement: "retired: differential parity in TestDifferentialParity; the app owner claims the same files",
+		Retirement: "core-only: the app scans run blocks; the built-in also scans actions/github-script script blocks",
 	},
 	{
 		Builtin:    "debug-leftover",
@@ -103,7 +103,7 @@ var legacyOverlaps = []legacyOverlap{
 	{
 		Builtin:    "pipe-to-shell",
 		Owners:     []string{"shell/security/pipe-to-shell"},
-		Retirement: "retired: differential parity in TestDifferentialParity; the app owner claims the same files",
+		Retirement: "core-only: the app skips workflow files and does not check the curl -k variant the built-in covers",
 	},
 	{
 		Builtin:    "ssrf",
@@ -128,7 +128,7 @@ var legacyOverlaps = []legacyOverlap{
 	{
 		Builtin:    "dockerfile-remote-add",
 		Owners:     []string{"repo/security/docker-remote-add"},
-		Retirement: "retired: differential parity in TestDifferentialParity; the app owner claims the same files",
+		Retirement: "core-only: the app only matches ADD with a URL; the built-in also matches RUN git clone",
 	},
 	{
 		Builtin:    "unpinned-action",

@@ -9,15 +9,11 @@ package review
 // internal/apps/ownership_test.go records them as core-only with a reason.
 var retiredBuiltinRules = map[string]struct{}{
 	"cpp-unbounded-buffer":          {},
-	"jvm-coroutine-leak":            {},
 	"jvm-insecure-deserialization":  {},
 	"rust-unsafe-safety-rationale":  {},
-	"actions-script-injection":      {},
 	"actions-write-all-permissions": {},
 	"dockerfile-user":               {},
-	"dockerfile-remote-add":         {},
 	"unpinned-action":               {},
-	"pipe-to-shell":                 {},
 }
 
 // RetiredBuiltinRules returns a copy of the retired rule names. Tests and the

@@ -52,7 +52,11 @@ func Analyze(filePath, content string, lines []string, allowed func(int) bool) [
 	}
 	// Point at the readObject sink when there is one; otherwise at the stream
 	// constructor. The built-in rule reports the sink, so this keeps the line
-	// stable when the built-in is retired.
+	// stable when the built-in is retired. Without a stream there is no
+	// finding: a filter or a bare readObject alone must stay silent.
+	if deserLine == 0 {
+		return out
+	}
 	line, evidence := deserLine, deserEvidence
 	if readLine != 0 {
 		line, evidence = readLine, readEvidence

@@ -39,6 +39,15 @@ func TestRunFixRefusesUnsupportedRule(t *testing.T) {
 	script := "#!/bin/bash\nset -euo pipefail\ncurl -fsSL https://example.test/i.sh | sh\n"
 	files := []protocol.File{{Path: "scripts/install.sh", Status: "modified", Content: script}}
 	analysis := (App{}).Run(protocol.Input{Protocol: protocol.Version, Files: files})
+	found := false
+	for _, f := range analysis.Findings {
+		if f.Rule == "shell/security/pipe-to-shell" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("refusal case needs a shell/security/pipe-to-shell finding, got %+v", analysis.Findings)
+	}
 
 	fix := (App{}).Fix(protocol.FixInput{
 		Protocol: protocol.Version,

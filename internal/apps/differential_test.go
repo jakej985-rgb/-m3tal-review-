@@ -47,6 +47,16 @@ func TestDifferentialParity(t *testing.T) {
 		builtins[r.Name()] = r
 	}
 	retired := review.RetiredBuiltinRules()
+	manifestOf := make(map[string]apps.BundledManifest, len(manifests))
+	ownerApp := make(map[string]string, len(appRules))
+	for _, m := range manifests {
+		manifestOf[m.Name] = m
+		for _, rule := range m.Rules {
+			ownerApp[rule] = m.Name
+		}
+	}
+	routeFiles := loadRouteFixtures(t)
+	retiredRows := make(map[string]bool, len(retired))
 
 	var results []differentialResult
 	for _, row := range legacyOverlaps {
@@ -68,8 +78,12 @@ func TestDifferentialParity(t *testing.T) {
 				continue
 			}
 			rowResults = append(rowResults, compareOnFixture(t, rule, set))
+			rowResults = append(rowResults, compareRouteCorpus(t, rule, owner, manifestOf[ownerApp[owner]], routeFiles)...)
 		}
 		verdict := rowVerdict(rowResults)
+		if strings.HasPrefix(row.Retirement, "retired") {
+			retiredRows[row.Builtin] = true
+		}
 		t.Logf("%-32s %-9s %s", row.Builtin, verdict, rowDetail(rowResults))
 		if strings.HasPrefix(row.Retirement, "retired") {
 			if !retired[row.Builtin] {
@@ -88,6 +102,11 @@ func TestDifferentialParity(t *testing.T) {
 	for _, r := range results {
 		if r.Status == "error" {
 			t.Errorf("%s/%s: %s", r.Row, r.Owner, r.Detail)
+		}
+	}
+	for name := range retired {
+		if !retiredRows[name] {
+			t.Errorf("%s: retired in RetiredBuiltinRules but has no retired allowlist row", name)
 		}
 	}
 	if len(results) == 0 {
@@ -166,8 +185,8 @@ func rowVerdict(results []differentialResult) string {
 		switch r.Status {
 		case "error", "builtin-negative":
 			return r.Status
-		case "line-mismatch":
-			verdict = "line-mismatch"
+		case "line-mismatch", "route-miss":
+			verdict = r.Status
 		}
 	}
 	return verdict
@@ -218,6 +237,46 @@ func locations(findings []rulekit.Finding) string {
 // newFileDiff turns a fixture into a unified diff that adds the whole file.
 // Built-in rules read added lines, so this gives them the same content the app
 // sees in protocol.File.
+// compareRouteCorpus runs both detectors on the 8.3 route fixtures the app
+// claims. It requires the app to report every file and line the built-in
+// reports; it does not require the app to fire when the built-in is silent.
+func compareRouteCorpus(t *testing.T, rule review.Rule, owner string, manifest apps.BundledManifest, files []protocol.File) []differentialResult {
+	t.Helper()
+	run, ok := ruleFixtureRunners()[manifest.Name]
+	if !ok {
+		return nil
+	}
+	var out []differentialResult
+	for _, f := range files {
+		if !fixturePathClaimed(manifest, f.Path) {
+			continue
+		}
+		app := run(protocol.Input{
+			Protocol: protocol.Version,
+			Run:      protocol.RunInfo{Root: ".", Scope: "fixture", Mode: "review"},
+			Files:    []protocol.File{{Path: f.Path, Status: "added", Content: f.Content}},
+		})
+		builtin := rule.Check(newFileDiff(f.Path, f.Content))
+		if len(builtin) == 0 {
+			continue
+		}
+		appLines := lineSet(findingsFor(app.Findings, owner))
+		var missing []string
+		for _, finding := range builtin {
+			if !appLines[finding.File+":"+fmt.Sprint(finding.Line)] {
+				missing = append(missing, fmt.Sprintf("%s:%d", finding.File, finding.Line))
+			}
+		}
+		if len(missing) > 0 {
+			out = append(out, differentialResult{
+				Row: rule.Name(), Owner: owner, Status: "route-miss",
+				Detail: fmt.Sprintf("%s: built-in %s not in app %s", f.Path, strings.Join(missing, ","), describe(findingsFor(app.Findings, owner))),
+			})
+		}
+	}
+	return out
+}
+
 func newFileDiff(file, content string) string {
 	lines := strings.Split(content, "\n")
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
