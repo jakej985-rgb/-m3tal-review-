@@ -47,7 +47,7 @@ func (r HardwareDisconnectRule) CheckContext(ctx context.Context, diff string) [
 		if err := ctx.Err(); err != nil {
 			return findings
 		}
-		if !hardwareDriverFileRe.MatchString(block.File) {
+		if !hardwareDriverFileRe.MatchString(block.File) || rulekit.IsTestOrFixtureFile(block.File) {
 			continue
 		}
 

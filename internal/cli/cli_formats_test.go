@@ -273,3 +273,44 @@ func TestCLIHistoryShowFormats(t *testing.T) {
 		t.Errorf("expected HTML structure in history show output:\n%s", outHTML)
 	}
 }
+
+func TestCLIAuditStructuredStdoutPurity(t *testing.T) {
+	repoDir := setupTestGitRepoWithFinding(t)
+
+	origDir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(repoDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origDir) })
+
+	outJSON, err := captureStdout(func() error {
+		return executeWithArgs("audit", []string{"--format", "json"})
+	})
+	if err == nil {
+		t.Fatal("expected audit to return non-nil error when findings exist")
+	}
+	var parsed []map[string]any
+	if jerr := json.Unmarshal([]byte(outJSON), &parsed); jerr != nil {
+		t.Fatalf("expected pure JSON array on stdout for --format json, got decode error %v\noutput:\n%s", jerr, outJSON)
+	}
+	if len(parsed) == 0 {
+		t.Fatalf("expected parsed JSON findings, got empty array")
+	}
+
+	outSarif, err := captureStdout(func() error {
+		return executeWithArgs("audit", []string{"--format", "sarif"})
+	})
+	if err == nil {
+		t.Fatal("expected audit --format sarif to return non-nil error when findings exist")
+	}
+	var sarifObj map[string]any
+	if serr := json.Unmarshal([]byte(outSarif), &sarifObj); serr != nil {
+		t.Fatalf("expected pure SARIF JSON on stdout for --format sarif, got decode error %v\noutput:\n%s", serr, outSarif)
+	}
+	if sarifObj["version"] != "2.1.0" {
+		t.Fatalf("expected SARIF 2.1.0, got %v", sarifObj["version"])
+	}
+}

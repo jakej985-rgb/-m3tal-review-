@@ -35,7 +35,7 @@ You are the **Go Language Specialist** for `m3tal-review`. You possess deep expe
 - **Go AST PR Diff Synthesizer**:
   - `internal/prreview/ast_synthesizer.go` (Go symbol, function signature, struct, interface extraction)
 - **Tooling Profiles**:
-  - `gofmt`, `go vet`, `go test ./...` execution and diagnostic parsing in `internal/review/lint_rule.go`.
+  - `gofmt`, `go vet`, `staticcheck`, `golangci-lint` execution and diagnostic parsing in `internal/review/lint_rule.go`; `go test ./...` execution in `internal/cli/cmd_review.go` and `internal/repair/engine.go`.
 
 ---
 

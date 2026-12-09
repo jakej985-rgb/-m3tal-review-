@@ -57,7 +57,7 @@ func checkSlopLineExtras(fd FileDiff) []Finding {
 		if trimmedRaw != raw {
 			appendSlopFinding(&findings, seen, fd.Path, line, "Trailing whitespace", "Remove trailing spaces or tabs.")
 		}
-		if len(raw) > 120 {
+		if len(raw) > 120 && !skipLineLengthCheck(fd.Path) {
 			appendSlopFinding(&findings, seen, fd.Path, line, "Line exceeds 120 characters", "Consider wrapping the line for readability.")
 		}
 		indent := raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
@@ -225,9 +225,14 @@ func dupBlockAllComments(lines []string) bool {
 
 func dupBlockSubstantive(lines []string) bool {
 	letters, operators := 0, 0
+	nonClosingOrImport := false
 	for _, line := range lines {
-		if line == "" {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
 			continue
+		}
+		if !isClosingDelimiterOrImportLine(trimmed) {
+			nonClosingOrImport = true
 		}
 		for i := 0; i < len(line); i++ {
 			c := line[i]
@@ -239,7 +244,24 @@ func dupBlockSubstantive(lines []string) bool {
 			}
 		}
 	}
-	return letters >= 4 && operators >= 2
+	return nonClosingOrImport && letters >= 4 && operators >= 2
+}
+
+func isClosingDelimiterOrImportLine(trimmed string) bool {
+	if strings.HasPrefix(trimmed, "import ") || strings.HasPrefix(trimmed, "import\t") || strings.HasPrefix(trimmed, "} from ") {
+		return true
+	}
+	// Closing JSX/HTML tags and brace/paren wrapper lines (e.g. "</div>", ")}", "</table>")
+	clean := strings.TrimRight(trimmed, ";, ")
+	if strings.HasPrefix(clean, "</") && strings.HasSuffix(clean, ">") {
+		return true
+	}
+	for _, r := range clean {
+		if !strings.ContainsRune(")}];,", r) {
+			return false
+		}
+	}
+	return clean != ""
 }
 
 // crossFileDuplicateFindings extends duplicate-block detection across all
@@ -254,7 +276,7 @@ func crossFileDuplicateFindings(fileDiffs []FileDiff) []Finding {
 	seen := make(map[string]bool)
 	var findings []Finding
 	for _, fd := range fileDiffs {
-		if fd.ChangeType == FileDeleted || len(fd.AddedLines) == 0 || isTestOrToolingFile(fd.Path) {
+		if fd.ChangeType == FileDeleted || len(fd.AddedLines) == 0 || isTestOrToolingFile(fd.Path) || isGeneratedLockOrBundleFile(fd.Path) {
 			continue
 		}
 		lines := make([]int, 0, len(fd.AddedLines))
@@ -319,4 +341,32 @@ func isTestOrToolingFile(file string) bool {
 		}
 	}
 	return false
+}
+
+func skipLineLengthCheck(filePath string) bool {
+	if isGeneratedLockOrBundleFile(filePath) {
+		return true
+	}
+	switch strings.ToLower(path.Ext(filePath)) {
+	case ".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc",
+		".json", ".yaml", ".yml", ".toml", ".xml", ".svg", ".lock", ".sum":
+		return true
+	default:
+		return false
+	}
+}
+
+func isGeneratedLockOrBundleFile(filePath string) bool {
+	base := strings.ToLower(path.Base(filePath))
+	switch base {
+	case "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+		"go.sum", "go.work.sum", "cargo.lock", "gemfile.lock", "composer.lock",
+		"poetry.lock", "podfile.lock", "pubspec.lock", "packages.lock.json", "flake.lock":
+		return true
+	}
+	return strings.HasSuffix(base, ".min.js") ||
+		strings.HasSuffix(base, ".min.css") ||
+		strings.HasSuffix(base, ".bundle.js") ||
+		strings.HasSuffix(base, ".js.map") ||
+		strings.HasSuffix(base, ".css.map")
 }

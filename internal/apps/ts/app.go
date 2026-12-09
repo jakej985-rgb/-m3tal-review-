@@ -75,17 +75,24 @@ func (App) Run(in protocol.Input) protocol.Output {
 			return addedSet == nil || addedSet[line]
 		}
 		rawLines := strings.Split(f.Content, "\n")
-		maskedLines := strings.Split(maskCommentsAndStrings(f.Content), "\n")
 		ext := strings.ToLower(filepath.Ext(f.Path))
+		isHTML := ext == ".html" || ext == ".htm"
+		scriptContent := f.Content
+		if isHTML {
+			scriptContent = extractHTMLScripts(f.Content)
+		}
+		maskedLines := strings.Split(maskCommentsAndStrings(scriptContent), "\n")
 		isTS := ext == ".ts" || ext == ".tsx" || ext == ".mts" || ext == ".cts"
 
 		findings = append(findings, bug.Analyze(f.Path, maskedLines, rawLines, allowed)...)
-		findings = append(findings, security.Analyze(f.Path, f.Content, maskedLines, rawLines, allowed)...)
+		findings = append(findings, security.Analyze(f.Path, scriptContent, maskedLines, rawLines, allowed)...)
 		findings = append(findings, slop.Analyze(f.Path, isTS, maskedLines, rawLines, allowed)...)
-		eslintFindings, eslintDiag := analyzeWithESLint(in.Config, f.Path, f.Content, allowed)
-		findings = append(findings, eslintFindings...)
-		if eslintDiag != nil {
-			diagnostics = append(diagnostics, *eslintDiag)
+		if !isHTML {
+			eslintFindings, eslintDiag := analyzeWithESLint(in.Config, f.Path, f.Content, allowed)
+			findings = append(findings, eslintFindings...)
+			if eslintDiag != nil {
+				diagnostics = append(diagnostics, *eslintDiag)
+			}
 		}
 	}
 

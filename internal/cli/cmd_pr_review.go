@@ -155,7 +155,7 @@ func runPRReview(args []string) error {
 
 	// Resolve Base Ref
 	baseRef := opts.Base
-	if baseRef == "" && prMeta != nil && prMeta.BaseRef != "" {
+	if baseRef == "" && prMeta != nil && isSafeGitRef(prMeta.BaseRef) {
 		testRef := "origin/" + prMeta.BaseRef
 		cmd := exec.Command("git", "-C", repositoryRoot, "rev-parse", "--verify", testRef)
 		if cmd.Run() == nil {
@@ -386,10 +386,42 @@ func detectDefaultBaseRef(repoDir string) string {
 	return ""
 }
 
+func isSafeGitRef(ref string) bool {
+	if ref == "" || strings.HasPrefix(ref, "-") || strings.Contains(ref, "..") {
+		return false
+	}
+	for i := 0; i < len(ref); i++ {
+		c := ref[i]
+		if c <= ' ' || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveMergeBaseRef(repoDir, baseRef string) string {
+	if !isSafeGitRef(baseRef) {
+		return baseRef
+	}
+	cmd := exec.Command("git", "-C", repoDir, "merge-base", baseRef, "HEAD")
+	out, err := cmd.Output()
+	if err != nil {
+		return baseRef
+	}
+	if mb := strings.TrimSpace(string(out)); mb != "" {
+		return mb
+	}
+	return baseRef
+}
+
 func getUnifiedDiff(repoDir, baseRef string) (string, error) {
 	var cmd *exec.Cmd
 	if baseRef != "" {
-		cmd = exec.Command("git", "-C", repoDir, "diff", baseRef, "--unified=3", "--no-color")
+		if strings.HasPrefix(baseRef, "-") {
+			return "", fmt.Errorf("invalid base ref %q", baseRef)
+		}
+		diffBase := resolveMergeBaseRef(repoDir, baseRef)
+		cmd = exec.Command("git", "-C", repoDir, "diff", diffBase, "--unified=3", "--no-color")
 	} else {
 		// Fallback to staged changes
 		cmd = exec.Command("git", "-C", repoDir, "diff", "--staged", "--unified=3", "--no-color")

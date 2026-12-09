@@ -1,9 +1,12 @@
 package ci
 
 import (
-	"github.com/jakej985-rgb/m3tal-review/internal/review/rulekit"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jakej985-rgb/m3tal-review/internal/review/rulekit"
 )
 
 func TestAgentSpecRule_CatchesPR68Contradictions(t *testing.T) {
@@ -91,5 +94,25 @@ index 4fb47d3..aa03b33 100644
 
 	if len(findings) != 0 {
 		t.Fatalf("expected 0 findings for compliant spec, got %d: %+v", len(findings), findings)
+	}
+}
+
+func TestAgentSpecRule_BlocksTraversalRead(t *testing.T) {
+	parentDir := t.TempDir()
+	outsideAgent := filepath.Join(parentDir, "agent.md")
+	// Outside file contains a fullAuditMandate pattern; diff only has narrowest-mode.
+	// If traversal succeeded, fullContent would trigger agent-spec-contract policy conflict.
+	if err := os.WriteFile(outsideAgent, []byte("Require full audit scope across repo.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := filepath.Join(parentDir, "repo")
+	if err := os.MkdirAll(repoRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	diff := "diff --git a/../agent.md b/../agent.md\n--- a/../agent.md\n+++ b/../agent.md\n@@ -1,1 +1,1 @@\n+subagent: true\n+choose the narrowest mode\n"
+	rule := AgentSpecRule{RepositoryRoot: repoRoot, WorkingTree: true}
+	if findings := rule.Check(diff); len(findings) != 0 {
+		t.Fatalf("expected traversal path not to read outside RepositoryRoot, got: %+v", findings)
 	}
 }

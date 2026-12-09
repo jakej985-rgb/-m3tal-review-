@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,14 +18,38 @@ import (
 // Findings are cached BEFORE ApplyFindingFilters, so policy/ignore/baseline
 // changes always take effect on the next run.
 //
-// The cache key covers the file diff, the sorted rule names, and a schema
-// version. Bump auditCacheSchema whenever rule patterns change semantics;
-// stale entries are simply ignored (they never produce wrong output, only
-// missed cache hits) because the key includes the schema.
-const auditCacheSchema = "25"
+// The cache key covers the file diff, the sorted rule names, a schema version,
+// the binary version, and a digest of the running executable so any rebuild or
+// rule semantics change invalidates stale cache entries automatically.
+const auditCacheSchema = "26"
 
 const auditCacheMaxBytes = 8 << 20 // skip caching very large file diffs
 const auditCacheMaxEntries = 20000 // bound memory/disk use
+
+var (
+	execDigestOnce sync.Once
+	execDigestHex  string
+)
+
+func auditExecutableDigest() string {
+	execDigestOnce.Do(func() {
+		exe, err := os.Executable()
+		if err != nil || exe == "" {
+			return
+		}
+		f, err := os.Open(exe)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return
+		}
+		execDigestHex = hex.EncodeToString(h.Sum(nil)[:8])
+	})
+	return execDigestHex
+}
 
 type auditCache struct {
 	mu      sync.Mutex
@@ -55,7 +80,7 @@ func newAuditCacheWithSalt(repositoryRoot string, rules []review.Rule, salt stri
 		names = append(names, r.Name())
 	}
 	sort.Strings(names)
-	ruleSum := sha256.Sum256([]byte(strings.Join(names, "\x00") + "\x00" + auditCacheSchema + "\x00" + version + "\x00" + salt))
+	ruleSum := sha256.Sum256([]byte(strings.Join(names, "\x00") + "\x00" + auditCacheSchema + "\x00" + version + "\x00" + auditExecutableDigest() + "\x00" + salt))
 	dir := filepath.Join(base, "m3tal-review", hex.EncodeToString(rootSum[:8]))
 	c := &auditCache{
 		path:    filepath.Join(dir, "audit-"+hex.EncodeToString(ruleSum[:8])+".json"),

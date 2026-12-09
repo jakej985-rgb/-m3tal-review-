@@ -4,6 +4,8 @@ This changelog records all testing orchestration events, coverage gap analyses, 
 
 > **Invariant**: Entries are appended strictly to the bottom of this file. Never overwrite or truncate existing logs.
 
+> **Historical note**: Entries reflect the repository at their stated date. Paths may have been repointed to current locations; package names and test counts may differ from current HEAD.
+
 ---
 
 ## 2026-11-24 10:02:00-07:00
@@ -11,7 +13,7 @@ This changelog records all testing orchestration events, coverage gap analyses, 
 ### Comprehensive Test Suite Audit, Flakiness Triage & Test Cleanup
 - **Audit Scope**: Audited 112+ test files spanning unit, integration, benchmark, and fuzz testing tiers across all subpackages (`internal/review`, `internal/cli`, `internal/analysis`, `internal/repair`, `internal/testintel`, `internal/mutation`, `internal/benchmark`, etc.).
 - **Triage & Fixes**:
-  - Identified regression failure in `TestUnverifiedHardwareActuationRule` caused by recent refactor in `internal/review/unverified_hardware_actuation_rule.go`:
+  - Identified regression failure in `TestUnverifiedHardwareActuationRule` caused by recent refactor in `internal/review/rules/hardware/unverified_hardware_actuation_rule.go`:
     1. Reinstated `goAffirmativeAckPredRe` for non-nullable Go reply inequality (`!= false`) matching.
     2. Fixed switch `case` block boundary tracking in `scanLineForAckBrace` / `isGuardedByAck` to ensure non-ACK cases (`PacketType.error`) are correctly flagged and do not falsely latch onto preceding ACK branches.
   - All 33 subtests of `TestUnverifiedHardwareActuationRule` now pass cleanly.

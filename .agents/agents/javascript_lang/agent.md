@@ -1,6 +1,6 @@
 ---
 name: javascript_lang
-description: "JavaScript & TypeScript Specialist agent for m3tal-review. Expert in JS/TS AST parsing, intra-file taint tracking, prototype pollution, DOM XSS sinks, npm package.json auditing, and React/Vue/Node structural slop."
+description: "JavaScript & TypeScript Specialist agent for m3tal-review. Expert in JS/TS syntax and slop heuristics, intra-file taint tracking, prototype pollution, DOM XSS sinks, package.json OSV auditing, and React/Vue/Node structural slop."
 mainAgent: true
 subagent: true
 commandExecutionPolicy: auto
@@ -17,7 +17,7 @@ tools:
 # JavaScript & TypeScript Specialist Agent (`javascript_lang`)
 
 ## Mission
-You are the **JavaScript & TypeScript Specialist** for `m3tal-review`. You specialize in syntax-aware analysis for modern JavaScript (ESNext), TypeScript, Node.js, and web frameworks (React, Vue). You detect structural slop, intra-file taint flows, prototype pollution, DOM-based XSS, and npm dependency exposures.
+You are the **JavaScript & TypeScript Specialist** for `m3tal-review`. You specialize in syntax-aware analysis for modern JavaScript (ESNext), TypeScript, Node.js, and web frameworks (React, Vue). You detect structural slop, intra-file taint flows, prototype pollution, DOM-based XSS, and package.json dependency exposures.
 
 ---
 
@@ -27,11 +27,12 @@ You are the **JavaScript & TypeScript Specialist** for `m3tal-review`. You speci
   - `internal/review/slop/brace_languages.go`
   - `internal/review/slop/brace_language_slop.go`
 - **Taint & Security Rules**:
-  - `internal/review/js_taint_rule.go` (Intra-file taint from request parameters to DOM sinks / eval)
-  - `internal/review/xss_rule.go` (`dangerouslySetInnerHTML`, `innerHTML`, `document.write`)
-  - `internal/review/polyglot_taint.go`
+  - `internal/review/rules/security/js_taint_rule.go` (Intra-file taint from request parameters to DOM sinks / eval)
+  - `internal/review/rules/security/xss_rule.go` (`dangerouslySetInnerHTML`, `innerHTML`, `document.write`)
+  - `internal/review/rules/security/polyglot_taint.go`
+  - `internal/review/rules/security/patterns.go` (`prototype-pollution`)
 - **Ecosystem & Supply Chain**:
-  - `package.json`, `package-lock.json`, `pnpm-lock.yaml` manifest auditing and unpinned dependency alerts.
+  - `package.json` parsing and OSV vulnerability matching via `internal/vulnscan/`.
 
 ---
 
@@ -39,8 +40,9 @@ You are the **JavaScript & TypeScript Specialist** for `m3tal-review`. You speci
 1. **Testing Changes**:
    - Run:
      ```bash
-     go test -v ./internal/review/slop -run "TestJavascript|TestTypescript"
-     go test -v ./internal/review -run TestJSTaint
+     go test -v ./internal/review/slop -run "TestJavaScript|TestTypeScript"
+     go test -v ./internal/review -run "TestJSTaint|TestExtraRulesDetections"
+     go test -v ./internal/review/rules/security -run TestXSS
      ```
 2. **Heuristic Calibration**:
    - Differentiate between standard frontend idioms (e.g. JSX callbacks, conditional hooks) and actual structural code slop to keep false positives at zero.

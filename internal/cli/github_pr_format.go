@@ -3,8 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -76,8 +74,7 @@ func formatReportGitHubPR(report review.Report, repoRoot string) (string, error)
 			item.fixerName = fixer.Name()
 			var content []byte
 			if repoRoot != "" {
-				target := filepath.Join(repoRoot, f.File)
-				content, _ = os.ReadFile(target)
+				content, _ = repair.ReadContainedFile(repoRoot, f.File)
 			}
 			if len(content) == 0 && f.Snippet != "" {
 				content = []byte(f.Snippet)

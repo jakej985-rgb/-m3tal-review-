@@ -30,11 +30,11 @@ You directly command:
 
 ## Scope & Target Codebase Areas
 - **Test Intelligence & Gap Coverage**:
-  - `internal/testintel/` (`discovery.go`, `associate.go`, `coverage.go`, `suggestion.go`, `verify.go`)
+  - `internal/experimental/testintel/` (`discovery.go`, `associate.go`, `coverage.go`, `suggestion.go`, `verify.go`)
 - **Mutation Testing**:
-  - `internal/mutation/` (`mutation.go`, `mutation_test.go`)
+  - `internal/experimental/mutation/` (`mutation.go`, `mutation_test.go`)
 - **Performance Benchmarks & Regression Baselines**:
-  - `internal/benchmark/` (`benchmark.go`, `benchmark_test.go`)
+  - `internal/benchmark/` (`audit_bench_test.go`, `scalability_test.go`)
 - **CLI Test Runners & Verification**:
   - `internal/cli/` (test commands, coverage flags, runner execution)
 
@@ -50,7 +50,7 @@ You directly command:
   ```
 - Isolate flaky or failing tests, analyze failure stack traces, and categorize root causes (timing race, unhandled error, mock deficiency, environment leak).
 
-### Mode 2: Test Intelligence & Coverage Gap Analysis (`internal/testintel`)
+### Mode 2: Test Intelligence & Coverage Gap Analysis (`internal/experimental/testintel`)
 - Cross-reference findings and pull request diffs against discovered test targets.
 - Assess test coverage quality (`CoverageNone`, `CoverageWeak`, `CoverageCovered`).
 - Identify untested critical paths, security rules, and vulnerable branches.
@@ -60,7 +60,7 @@ You directly command:
 - Ensure test cases include positive, negative, edge-case, and malformed inputs.
 - Validate that synthesized tests compile and execute cleanly against the target code.
 
-### Mode 4: Mutation Testing & Sensitivity Evaluation (`internal/mutation`)
+### Mode 4: Mutation Testing & Sensitivity Evaluation (`internal/experimental/mutation`)
 - Generate synthetic mutants (mutated condition checks, inverted booleans, omitted error handling) against inspection rules and analyzers.
 - Calculate mutation kill rates (`KilledCount / TotalMutants`).
 - Flag surviving mutants to identify gaps where existing tests fail to detect regressions.

@@ -65,8 +65,11 @@ func (r StaleStateRule) CheckContext(ctx context.Context, diff string) []rulekit
 
 		filePath := fileDiff.Path
 		if rulekit.IsTestFile(filePath) {
-			// Check test files for untested didUpdateWidget contracts
-			findings = append(findings, r.checkTestFile(fileDiff, seen)...)
+			// Check Dart/Flutter widget test files for untested didUpdateWidget contracts;
+			// skip Go rule unit tests containing fixture strings.
+			if strings.HasSuffix(strings.ToLower(filePath), ".dart") {
+				findings = append(findings, r.checkTestFile(fileDiff, seen)...)
+			}
 			continue
 		}
 

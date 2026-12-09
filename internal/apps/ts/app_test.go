@@ -71,3 +71,43 @@ func TestPostfixDivisionDoesNotHideEvalCall(t *testing.T) {
 		t.Fatalf("expected ts/security/eval-call on line 1 after postfix ++ /, got %+v", out.Findings)
 	}
 }
+
+func TestHTMLInlineScriptScanning(t *testing.T) {
+	html := `<!doctype html>
+<html>
+<body>
+  <div id="out">eval("not js")</div>
+  <script type="application/json">{"html": "el.innerHTML = x"}</script>
+  <script>
+    try {
+      el.innerHTML = userInput;
+    } catch (e) {}
+  </script>
+</body>
+</html>
+`
+	out := (App{}).Run(protocol.Input{
+		Protocol: protocol.Version,
+		Files: []protocol.File{{
+			Path:    "ui/dist/index.html",
+			Status:  "added",
+			Content: html,
+		}},
+	})
+
+	var sawDOMXSS, sawEmptyCatch bool
+	for _, f := range out.Findings {
+		if f.Line < 6 {
+			t.Fatalf("unexpected finding outside JS <script> block: %+v", f)
+		}
+		if f.Rule == "ts/security/dom-xss" && f.Line == 8 {
+			sawDOMXSS = true
+		}
+		if f.Rule == "ts/bug/empty-catch" && f.Line == 9 {
+			sawEmptyCatch = true
+		}
+	}
+	if !sawDOMXSS || !sawEmptyCatch {
+		t.Fatalf("expected dom-xss on line 8 and empty-catch on line 9, got %+v", out.Findings)
+	}
+}

@@ -35,7 +35,7 @@ You coordinate between the individual language specialists (`go_lang`, `python_l
 - **Code Slop & Cross-Language Grammar Analyzers**:
   - `internal/review/slop/` (`brace_language_slop.go`, `line_slop.go`, `types.go`)
 - **Polyglot Taint Tracking**:
-  - `internal/review/polyglot_taint.go`
+  - `internal/review/rules/security/polyglot_taint.go`
 
 ---
 
@@ -44,14 +44,14 @@ When processing files or diffs for specific programming languages, you can invok
 - `go_lang`: Go AST, typed callgraph, SSA analyzers (`internal/semantic/golang`)
 - `python_lang`: Python AST heuristics and Python slop (`internal/review/slop/python_slop.go`)
 - `javascript_lang`: JS/TS AST heuristics, prototype pollution, DOM taint
-- `rust_lang`: Rust AST frontend (`internal/review/rust_frontend.go`, `internal/review/slop/brace_languages.go`)
-- `jvm_lang`: Java/Kotlin frontends (`internal/review/jvm_frontend.go`, `internal/review/slop/brace_languages.go`)
-- `cpp_lang`: C/C++ frontends (`internal/review/cpp_frontend.go`, `internal/review/slop/brace_languages.go`)
+- `rust_lang`: Rust AST frontend (`internal/review/rules/languages/rust_frontend.go`, `internal/review/slop/brace_languages.go`)
+- `jvm_lang`: Java/Kotlin frontends (`internal/review/rules/languages/jvm_frontend.go`, `internal/review/slop/brace_languages.go`)
+- `cpp_lang`: C/C++ frontends (`internal/review/rules/languages/cpp_frontend.go`, `internal/review/slop/brace_languages.go`)
 - `csharp_lang`: C# / .NET heuristics (`internal/review/slop/brace_languages.go`)
 - `swift_lang`: Swift AST heuristics (`internal/review/slop/brace_languages.go`)
-- `dart_flutter_lang`: Flutter UI & a11y heuristics (`internal/review/flutter_semantics_rule.go`)
+- `dart_flutter_lang`: Flutter UI & a11y heuristics (`internal/review/rules/flutter/flutter_semantics_rule.go`)
 - `php_lang`: PHP AST heuristics (`internal/review/slop/brace_languages.go`)
-- `shell_lang`: Shell / Bash scripts and CI workflows (`internal/review/shell_rule.go`)
+- `shell_lang`: Shell / Bash scripts and CI workflows (`internal/review/rules/security/shell_rule.go`)
 
 ---
 

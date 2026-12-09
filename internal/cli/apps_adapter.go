@@ -279,16 +279,28 @@ func dedupeAppAndLegacyFindings(legacyFindings, appFindings []review.Finding) []
 		line int
 		rule string
 	}
+	type fileLine struct {
+		file string
+		line int
+	}
 	seen := make(map[overlapKey]bool, len(appFindings))
+	ignoredErrLines := make(map[fileLine]bool)
 	for _, f := range appFindings {
 		seen[overlapKey{
 			file: f.File,
 			line: f.Line,
 			rule: normalizeRuleForDedupe(f.Rule),
 		}] = true
+		if f.Rule == "go/bug/ignored-error" {
+			ignoredErrLines[fileLine{file: f.File, line: f.Line}] = true
+		}
 	}
 	out := make([]review.Finding, 0, len(legacyFindings)+len(appFindings))
 	for _, f := range legacyFindings {
+		if f.Rule == "code-slop" && strings.Contains(f.Message, "discarded with blank identifier") &&
+			ignoredErrLines[fileLine{file: f.File, line: f.Line}] {
+			continue
+		}
 		k := overlapKey{
 			file: f.File,
 			line: f.Line,

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -185,20 +186,24 @@ func executeWithArgs(command string, commandArgs []string) error {
 	}
 }
 
-func printCheckResults(checks []review.CheckResult) {
+func writeCheckResults(w io.Writer, checks []review.CheckResult) {
 	for _, check := range checks {
-		fmt.Printf("Check [%s] %s", displayText(check.Status), displayText(check.Name))
+		fmt.Fprintf(w, "Check [%s] %s", displayText(check.Status), displayText(check.Name))
 		if check.Message != "" {
-			fmt.Printf(": %s", displayText(check.Message))
+			fmt.Fprintf(w, ": %s", displayText(check.Message))
 		}
-		fmt.Println()
+		fmt.Fprintln(w)
+	}
+}
+
+func writeFindingChanges(w io.Writer, changes *review.FindingChanges) {
+	if changes != nil {
+		fmt.Fprintf(w, "Finding changes: %d new, %d resolved, %d unchanged\n", len(changes.New), len(changes.Resolved), changes.Existing)
 	}
 }
 
 func printFindingChanges(changes *review.FindingChanges) {
-	if changes != nil {
-		fmt.Printf("Finding changes: %d new, %d resolved, %d unchanged\n", len(changes.New), len(changes.Resolved), changes.Existing)
-	}
+	writeFindingChanges(os.Stdout, changes)
 }
 
 // ensureReviewStorageSafe rejects symlinks in repository-local report and

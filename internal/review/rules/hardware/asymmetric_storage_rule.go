@@ -47,7 +47,7 @@ func (r AsymmetricStorageRule) CheckContext(ctx context.Context, diff string) []
 		if err := ctx.Err(); err != nil {
 			return findings
 		}
-		if !sourceFileRe.MatchString(block.File) {
+		if !sourceFileRe.MatchString(block.File) || rulekit.IsTestOrFixtureFile(block.File) {
 			continue
 		}
 

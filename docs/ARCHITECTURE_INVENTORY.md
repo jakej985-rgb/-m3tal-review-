@@ -1,6 +1,8 @@
 # M3TAL Review — Phase 0 Architecture Audit & Inventory
 
-Generated from the current repository (78 Go packages across `cmd/`, `internal/`, `protocol/`).
+> **Historical snapshot.** This Phase 0 inventory predates the current package layout; its package count and target paths are not a map of the current tree.
+
+Generated at Phase 0 from a repository with 78 Go packages across `cmd/`, `internal/`, `protocol/`.
 
 ---
 

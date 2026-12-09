@@ -29,7 +29,7 @@ You are the **Automated Remediation & Sandbox Repair Specialist** for `m3tal-rev
   - `internal/repair/validator.go` (AST validity and test verification)
 - **Allowlisted Fixers**:
   - `internal/repair/fixer.go` (`TrailingWhitespaceFixer`, `RedundantBoolFixer`, `GoFmtFixer`, `WorldWritableFileModeFixer`, `DebugLeftoverFixer`)
-  - `internal/repair/flutter_semantics_fixer.go`
+  - `internal/repair/flutter_semantics_fixers.go`
   - `internal/repair/ui_fixers.go`
   - `internal/repair/spec_fixers.go`
 - **Audit Logging**:

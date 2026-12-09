@@ -44,8 +44,8 @@ func (r SlopRule) AnalyzeContext(ctx context.Context, fileDiffs []FileDiff) []Fi
 		if err := ctx.Err(); err != nil {
 			return findings
 		}
-		// Do not attempt AST analysis on deleted files
-		if fd.ChangeType == FileDeleted {
+		// Do not attempt AST/line slop analysis on deleted files or generated lockfiles/bundles.
+		if fd.ChangeType == FileDeleted || isGeneratedLockOrBundleFile(fd.Path) {
 			continue
 		}
 

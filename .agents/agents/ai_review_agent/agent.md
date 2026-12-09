@@ -41,27 +41,29 @@ in `.jules/`, verify detection loop, and repair the target repository.
   Resolve the base branch and upstream repository, fetch the needed history, and mandate a non-empty `MERGE_BASE` SHA
   before invoking `review`:
   ```bash
-  BASE_REPO=$(gh pr view "$PR_NUMBER" --json url \
+  PR_BASE_REPO=$(gh pr view "$PR_NUMBER" --json url \
     --jq '.url | split("/") | .[3] + "/" + .[4]' 2>/dev/null || echo "")
-  BASE_REF=$(gh pr view "$PR_NUMBER" --json baseRefName --jq '.baseRefName' 2>/dev/null || echo "<base-ref>")
-  if [ -n "$BASE_REPO" ]; then
-    git fetch "https://github.com/${BASE_REPO}.git" "${BASE_REF}"
+  PR_BASE_REF=$(gh pr view "$PR_NUMBER" --json baseRefName --jq '.baseRefName' 2>/dev/null || echo "<base-ref>")
+  if [ -n "$PR_BASE_REPO" ]; then
+    git fetch "https://github.com/${PR_BASE_REPO}.git" "${PR_BASE_REF}"
     MERGE_BASE=$(git merge-base FETCH_HEAD HEAD 2>/dev/null || true)
     if [ -z "$MERGE_BASE" ] && [ -f "$(git rev-parse --git-dir)/shallow" ]; then
-      git fetch --unshallow "https://github.com/${BASE_REPO}.git" "${BASE_REF}" 2>/dev/null || true
+      git fetch --unshallow "https://github.com/${PR_BASE_REPO}.git" "${PR_BASE_REF}" 2>/dev/null || true
       MERGE_BASE=$(git merge-base FETCH_HEAD HEAD 2>/dev/null || true)
     fi
   else
-    git fetch origin "${BASE_REF}" 2>/dev/null || true
-    MERGE_BASE=$(git merge-base "origin/${BASE_REF}" HEAD 2>/dev/null || git merge-base HEAD~1 HEAD)
+    git fetch origin "${PR_BASE_REF}" 2>/dev/null || true
+    MERGE_BASE=$(git merge-base "origin/${PR_BASE_REF}" HEAD 2>/dev/null || git merge-base HEAD~1 HEAD)
   fi
   if [ -z "$MERGE_BASE" ]; then
-    echo "ERROR: Failed to determine non-empty MERGE_BASE SHA. Cannot review PR diff." >&2
+    echo "ERROR: Missing MERGE_BASE SHA. Cannot review PR diff." >&2
     exit 1
   fi
   ```
   *Note:* Always pass `--base "$MERGE_BASE"` to `m3tal-review review` so only PR diffs are evaluated, rather than
   comparing against the tip of base which may contain newer changes.
+  *Behavior:* `PR_BASE_REPO`/`PR_BASE_REF` avoid colliding with caller variables; the block fetches the PR's base
+  repository when it can resolve one, falls back to `origin`, and exits non-zero unless a non-empty `MERGE_BASE` is found.
 - **1:3. Secure Baseline Review**: Run deterministic static analysis from inside the target checkout directory:
   ```bash
   m3tal-review review --base "$MERGE_BASE" --format json

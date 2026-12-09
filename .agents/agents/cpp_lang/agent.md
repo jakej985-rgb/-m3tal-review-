@@ -23,8 +23,8 @@ You are the **C & C++ Specialist** for `m3tal-review`. You specialize in syntax-
 
 ## Scope & Target Codebase Areas
 - **C/C++ Frontends & Slop**:
-  - `internal/review/cpp_frontend.go`
-  - `internal/review/cpp_frontend_test.go`
+  - `internal/review/rules/languages/cpp_frontend.go`
+  - `internal/review/rules/languages/cpp_frontend_test.go`
   - `internal/review/slop/brace_languages.go`
 - **Memory Safety & Unsafe Libs**:
   - Banned functions (`strcpy`, `strcat`, `sprintf`, `gets`)
@@ -38,6 +38,6 @@ You are the **C & C++ Specialist** for `m3tal-review`. You specialize in syntax-
 1. **Testing Changes**:
    - Run:
      ```bash
-     go test -v ./internal/review -run TestCppFrontend
+     go test -v ./internal/review/rules/languages -run TestCPP
      go test -v ./internal/review/slop -run "TestC|TestCpp"
      ```

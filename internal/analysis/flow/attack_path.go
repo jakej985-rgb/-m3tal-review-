@@ -85,7 +85,7 @@ var sinkCatalog = []sinkDef{
 		severity: "critical",
 		remediation: "Pass arguments as separate command arguments; " +
 			"never execute user-controlled commands.",
-		pattern: regexp.MustCompile(`(?i)(?:exec\.Command|exec\.CommandContext|plugin\.Open)`),
+		pattern: regexp.MustCompile(`(?i)(?:exec\.Command(?:Context)?\b|plugin\.Open\b)`),
 	},
 	{
 		category: "sql-injection",
@@ -93,7 +93,7 @@ var sinkCatalog = []sinkDef{
 		severity: "critical",
 		remediation: "Use parameterized queries or prepared statements; " +
 			"never interpolate input into queries.",
-		pattern: regexp.MustCompile(`(?i)(?:\bDB\b\.(?:Query|QueryRow|Exec)|sql\.(?:Open|Query))`),
+		pattern: regexp.MustCompile(`(?i)(?:\bDB\b\.(?:Query|QueryRow|Exec)\b|sql\.(?:Open|Query)\b)`),
 	},
 	{
 		category: "path-traversal",
@@ -102,8 +102,8 @@ var sinkCatalog = []sinkDef{
 		remediation: "Validate paths with filepath.Clean and filepath.Rel " +
 			"to prevent directory traversal.",
 		pattern: regexp.MustCompile(
-			`(?i)(?:os\.(?:Open|Create|Remove|RemoveAll|WriteFile|ReadFile|Rename)|` +
-				`ioutil\.(?:ReadFile|WriteFile))`,
+			`(?i)(?:os\.(?:Open|Create|Remove|RemoveAll|WriteFile|ReadFile|Rename)\b|` +
+				`ioutil\.(?:ReadFile|WriteFile)\b)`,
 		),
 	},
 	{
@@ -113,7 +113,7 @@ var sinkCatalog = []sinkDef{
 		remediation: "Validate destination hostnames against an allowlist " +
 			"before making outbound HTTP requests.",
 		pattern: regexp.MustCompile(
-			`(?i)(?:http\.(?:Get|Post|Head|NewRequest|NewRequestWithContext)|client\.(?:Do|Get|Post))`,
+			`(?i)(?:http\.(?:Get|Post|Head|NewRequest|NewRequestWithContext)\b|client\.(?:Do|Get|Post)\b)`,
 		),
 	},
 }
@@ -130,6 +130,30 @@ type sinkCandidate struct {
 	def   sinkDef
 }
 
+func isNonTaintParamType(t *semantic.Type) bool {
+	if t == nil {
+		return false
+	}
+	text := t.Text
+	if text == "" && t.Package != "" && t.Name != "" {
+		text = t.Package + "." + t.Name
+	}
+	switch text {
+	case "context.Context", "net/http.ResponseWriter", "testing.TB", "*testing.T", "*testing.B", "*testing.F":
+		return true
+	}
+	if t.Package == "context" && t.Name == "Context" {
+		return true
+	}
+	if t.Package == "net/http" && t.Name == "ResponseWriter" {
+		return true
+	}
+	if t.Kind == semantic.TypePointer && t.Elem != nil && t.Elem.Package == "testing" {
+		return true
+	}
+	return false
+}
+
 func collectFunctionSources(fn *semantic.Function) []sourceCandidate {
 	var sources []sourceCandidate
 	lowerName := strings.ToLower(fn.Name)
@@ -137,7 +161,7 @@ func collectFunctionSources(fn *semantic.Function) []sourceCandidate {
 		strings.Contains(lowerName, "serve")
 
 	for _, val := range fn.Values {
-		if val.Kind == semantic.ValueParam && isEntry {
+		if val.Kind == semantic.ValueParam && isEntry && !isNonTaintParamType(val.Type) {
 			sources = append(sources, sourceCandidate{
 				val: val,
 				node: AttackPathNode{

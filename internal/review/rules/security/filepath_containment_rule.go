@@ -390,7 +390,17 @@ func (r *FilepathContainmentRule) CheckContext(ctx context.Context, diff string)
 								if isConstant {
 									continue
 								}
-								dynamicKeys = append(dynamicKeys, seg)
+								extracted := extractDynamicSegmentIdents(seg)
+								if len(extracted) == 0 {
+									dynamicKeys = append(dynamicKeys, seg)
+									continue
+								}
+								for _, ident := range extracted {
+									if fnLocalConstants[ident] || (packageConstants[ident] && !isShadowed(ident)) {
+										continue
+									}
+									dynamicKeys = append(dynamicKeys, ident)
+								}
 							}
 
 							if len(dynamicKeys) > 0 && assignedVar != "" {
@@ -473,22 +483,8 @@ func (r *FilepathContainmentRule) CheckContext(ctx context.Context, diff string)
 					if !finalPathProtected {
 						allKeysProtected = true
 						for _, dynamicKey := range j.dynamicKeys {
-							keyPattern := regexp.QuoteMeta(dynamicKey)
-							parts := strings.Split(dynamicKey, ".")
-							shortKey := parts[len(parts)-1]
-							if shortKey != "" && shortKey != dynamicKey {
-								keyPattern += "|" + regexp.QuoteMeta(shortKey)
-							}
-							isLocalRe := regexp.MustCompile(`\bfilepath\.IsLocal\s*\(\s*(?:` + keyPattern + `)\s*\)`)
-
-							keyChecked := false
-							for k := fn.start; k < absLine; k++ {
-								if isLocalRe.MatchString(lines[k]) {
-									keyChecked = true
-									break
-								}
-							}
-							if !keyChecked {
+							if !isDynamicKeyValidatedBefore(lines, fn.start, absLine, dynamicKey) &&
+								!isDynamicKeySafeSource(fnRawLines, rawLines, fn.start, absLine, dynamicKey) {
 								allKeysProtected = false
 								break
 							}
@@ -573,4 +569,166 @@ func splitCallArgs(s string) []string {
 		args = append(args, strings.TrimSpace(s[start:]))
 	}
 	return args
+}
+
+var (
+	segmentQuotedLitRe = regexp.MustCompile(`"(?:\\.|[^"\\])*"|` + "`[^`]*`" + `|'(?:\\.|[^'\\])*'`)
+	segmentIdentRe     = regexp.MustCompile(`\b([a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*)\b`)
+)
+
+func extractDynamicSegmentIdents(seg string) []string {
+	stripped := segmentQuotedLitRe.ReplaceAllString(seg, " ")
+	locs := segmentIdentRe.FindAllStringIndex(stripped, -1)
+	if len(locs) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, loc := range locs {
+		ident := stripped[loc[0]:loc[1]]
+		// Skip function names in call expressions such as fmt.Sprintf(...) or filepath.Base(...)
+		rest := strings.TrimLeft(stripped[loc[1]:], " \t")
+		if strings.HasPrefix(rest, "(") {
+			continue
+		}
+		if !seen[ident] {
+			seen[ident] = true
+			out = append(out, ident)
+		}
+	}
+	return out
+}
+
+var (
+	constSliceVarRe  = regexp.MustCompile(`\b([a-zA-Z_]\w*)\s*(?::=|=)\s*\[\]string\s*\{([^}]*)\}`)
+	rangeSliceLoopRe = regexp.MustCompile(`\bfor\s+(?:[a-zA-Z_]\w*\s*,\s*)?([a-zA-Z_]\w*)\s*:=\s*range\s+([a-zA-Z_]\w*)`)
+	readDirAssignRe  = regexp.MustCompile(`\b([a-zA-Z_]\w*)\s*(?:,\s*[a-zA-Z_]\w*)?\s*:=\s*os\.ReadDir\s*\(`)
+	entryNameVarRe   = regexp.MustCompile(`\b([a-zA-Z_]\w*)\s*:=\s*([a-zA-Z_]\w*)\.Name\s*\(\s*\)`)
+	symlinkCheckRe   = regexp.MustCompile(`os\.ModeSymlink`)
+)
+
+func extractConstStringSliceNames(lines []string, upTo int) map[string]bool {
+	safeSlices := make(map[string]bool)
+	limit := len(lines)
+	if upTo >= 0 && upTo < limit {
+		limit = upTo
+	}
+	joined := strings.Join(lines[:limit], "\n")
+	for _, m := range constSliceVarRe.FindAllStringSubmatch(joined, -1) {
+		if len(m) < 3 {
+			continue
+		}
+		elems := splitCallArgs(strings.ReplaceAll(m[2], "\n", ","))
+		allConst := len(elems) > 0
+		for _, el := range elems {
+			el = strings.TrimSpace(el)
+			if el == "" {
+				continue
+			}
+			if !isStringLiteral(el) {
+				allConst = false
+				break
+			}
+		}
+		if allConst {
+			safeSlices[m[1]] = true
+		}
+	}
+	return safeSlices
+}
+
+func isDynamicKeySafeSource(fnLines []string, allLines []string, fnStart, absLine int, dynamicKey string) bool {
+	parts := strings.Split(dynamicKey, ".")
+	shortKey := parts[len(parts)-1]
+	if shortKey == "" {
+		shortKey = dynamicKey
+	}
+
+	safeSlices := extractConstStringSliceNames(allLines, fnStart)
+	for k, v := range extractConstStringSliceNames(fnLines, absLine-fnStart+1) {
+		if v {
+			safeSlices[k] = true
+		}
+	}
+
+	readDirSlices := make(map[string]bool)
+	entryLoopVars := make(map[string]bool)
+	hasSymlinkCheck := false
+	for k := fnStart; k < absLine && k < len(allLines); k++ {
+		line := allLines[k]
+		if m := readDirAssignRe.FindStringSubmatch(line); len(m) > 1 {
+			readDirSlices[m[1]] = true
+		}
+		if symlinkCheckRe.MatchString(line) {
+			hasSymlinkCheck = true
+		}
+	}
+	// Symlink check may appear after filepath.Join but before os.ReadFile (e.g. ReadDir loop).
+	for k := absLine; k < fnStart+len(fnLines) && k < len(allLines); k++ {
+		if symlinkCheckRe.MatchString(allLines[k]) {
+			hasSymlinkCheck = true
+			break
+		}
+	}
+
+	for k := fnStart; k <= absLine && k < len(allLines); k++ {
+		line := allLines[k]
+		if m := rangeSliceLoopRe.FindStringSubmatch(line); len(m) > 2 {
+			loopVar, iterable := m[1], m[2]
+			if safeSlices[iterable] && loopVar == shortKey {
+				return true
+			}
+			if readDirSlices[iterable] {
+				entryLoopVars[loopVar] = true
+			}
+		}
+		if hasSymlinkCheck {
+			if m := entryNameVarRe.FindStringSubmatch(line); len(m) > 2 {
+				if entryLoopVars[m[2]] && m[1] == shortKey {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isDynamicKeyValidatedBefore(lines []string, fnStart, absLine int, dynamicKey string) bool {
+	keyPattern := regexp.QuoteMeta(dynamicKey)
+	parts := strings.Split(dynamicKey, ".")
+	shortKey := parts[len(parts)-1]
+	if shortKey != "" && shortKey != dynamicKey {
+		keyPattern += "|" + regexp.QuoteMeta(shortKey)
+	}
+	argWithKey := `(?:[^,()]+,\s*)?(?:` + keyPattern + `)(?:\s*,[^()]+)?`
+	isLocalRe := regexp.MustCompile(`\bfilepath\.IsLocal\s*\(\s*(?:` + keyPattern + `)\s*\)`)
+	earlyBoolGuardRe := regexp.MustCompile(`(?i)\bif\s+!(?:valid|isValid|safe|check|verify)[A-Za-z0-9_]*\s*\(\s*` + argWithKey + `\s*\)`)
+	earlyErrGuardRe := regexp.MustCompile(`(?i)\bif\s+(?:[A-Za-z_]\w*\s*:=\s*)?(?:validate|check|verify|sanitize)[A-Za-z0-9_]*\s*\(\s*` + argWithKey + `\s*\)\s*;\s*[A-Za-z_]\w*\s*!=\s*nil`)
+
+	for k := fnStart; k < absLine; k++ {
+		line := lines[k]
+		if isLocalRe.MatchString(line) {
+			return true
+		}
+		if (earlyBoolGuardRe.MatchString(line) || earlyErrGuardRe.MatchString(line)) && hasEarlyReturnInBlock(lines, k, absLine) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEarlyReturnInBlock(lines []string, startLine, limitLine int) bool {
+	end := startLine + 4
+	if limitLine < end {
+		end = limitLine
+	}
+	for i := startLine; i < end; i++ {
+		if regexp.MustCompile(`\breturn\b`).MatchString(lines[i]) {
+			return true
+		}
+		if i > startLine && strings.Contains(lines[i], "}") {
+			break
+		}
+	}
+	return false
 }

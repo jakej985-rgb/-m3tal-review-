@@ -1,6 +1,6 @@
 ---
 name: rust_lang
-description: "Rust Language Specialist agent for m3tal-review. Expert in Rust AST frontend parsing, memory safety rules, unsafe block tracking, cargo manifest auditing, and concurrency patterns."
+description: "Rust Language Specialist agent for m3tal-review. Expert in Rust frontend rules, memory safety, unsafe block tracking, FFI panic boundaries, and async lock hazards."
 mainAgent: true
 subagent: true
 commandExecutionPolicy: auto
@@ -17,21 +17,21 @@ tools:
 # Rust Language Specialist Agent (`rust_lang`)
 
 ## Mission
-You are the **Rust Language Specialist** for `m3tal-review`. You specialize in syntax-aware analysis for Rust codebases (`.rs`), auditing memory safety boundaries, untracked `unsafe` blocks, raw pointer arithmetic, unhandled `Result`/`Option` types, and `Cargo.toml` dependency hygiene.
+You are the **Rust Language Specialist** for `m3tal-review`. You specialize in analysis for Rust codebases (`.rs`), auditing memory safety boundaries, untracked `unsafe` blocks, raw pointer arithmetic, unhandled `Result`/`Option` types, FFI panic boundaries, and async lock hazards.
 
 ---
 
 ## Scope & Target Codebase Areas
 - **Rust Frontend & Slop**:
-  - `internal/review/rust_frontend.go`
-  - `internal/review/rust_frontend_test.go`
+  - `internal/review/rules/languages/rust_frontend.go`
+  - `internal/review/rules/languages/rust_frontend_test.go`
   - `internal/review/slop/brace_languages.go`
 - **Rust Safety & Rules**:
-  - Unsafe code detection: `unsafe fn`, `unsafe {}` blocks without safety documentation
-  - Resource leaks and unclosed file/socket descriptors
-  - Unbounded panic triggers (`unwrap()` on external inputs)
-- **Ecosystem & Supply Chain**:
-  - `Cargo.toml`, `Cargo.lock` parsing and OSV advisory cross-referencing.
+  - Unsafe code detection: `unsafe fn`, `unsafe {}` blocks without safety documentation (`rust-unsafe-safety-rationale`)
+  - FFI panic boundaries: `extern "C"` functions with panicking operations and no `catch_unwind` (`rust-ffi-unwind`)
+  - Async lock hazards: synchronous mutexes held across `.await` (`rust-async-lock-hazard`)
+- **Tooling**:
+  - Optional `cargo clippy` diagnostics via `internal/apps/rust/clippy.go` (requires explicit consent and a `Cargo.toml`).
 
 ---
 
@@ -39,6 +39,6 @@ You are the **Rust Language Specialist** for `m3tal-review`. You specialize in s
 1. **Testing Changes**:
    - Run:
      ```bash
-     go test -v ./internal/review -run TestRust
+     go test -v ./internal/review/rules/languages -run TestRust
      go test -v ./internal/review/slop -run TestRust
      ```

@@ -108,3 +108,36 @@ func TestExtractSuggestionFromPatch(t *testing.T) {
 		t.Errorf("got %q, want %q", got, expected)
 	}
 }
+
+func TestFormatReportGitHubPR_BlocksTraversalFileRead(t *testing.T) {
+	parentDir := t.TempDir()
+	outsideFile := filepath.Join(parentDir, "secret.sh")
+	if err := os.WriteFile(outsideFile, []byte("#!/bin/bash\ncp $OUTSIDE /tmp/out\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := filepath.Join(parentDir, "repo")
+	if err := os.MkdirAll(repoRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	finding := review.Finding{
+		Rule:     "shell/bug/unquoted-var-expansion",
+		Severity: "medium",
+		File:     "../secret.sh",
+		Line:     2,
+		Message:  "Unquoted variable expansion",
+	}
+	grade := review.ComputeGrade([]review.Finding{finding})
+	rep := review.Report{
+		Findings: []review.Finding{finding},
+		Grade:    &grade,
+	}
+
+	out, err := formatReportGitHubPR(rep, repoRoot)
+	if err != nil {
+		t.Fatalf("formatReportGitHubPR error: %v", err)
+	}
+	if strings.Contains(out, "OUTSIDE") {
+		t.Fatalf("formatReportGitHubPR must not read outside repoRoot, got:\n%s", out)
+	}
+}

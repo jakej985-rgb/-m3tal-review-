@@ -105,6 +105,18 @@ func ValidateTargetFilePath(repoRoot, targetFile string) error {
 	return nil
 }
 
+// ReadContainedFile validates that targetFile stays strictly within repoRoot
+// (including symlink resolution) before reading its contents.
+func ReadContainedFile(repoRoot, targetFile string) ([]byte, error) {
+	if strings.TrimSpace(repoRoot) == "" {
+		return nil, os.ErrNotExist
+	}
+	if err := ValidateTargetFilePath(repoRoot, targetFile); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(repoRoot, targetFile))
+}
+
 // ValidatePatch verifies the unified diff format, bounded size, and consistency with targetFile.
 func ValidatePatch(patch, expectedTargetFile string) error {
 	if strings.TrimSpace(patch) == "" {

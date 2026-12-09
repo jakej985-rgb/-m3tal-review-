@@ -23,6 +23,7 @@ func Rules() []protocol.RuleInfo {
 		{ID: "go/bug/waitgroup-add-in-goroutine", Category: protocol.CategoryBug, Severity: protocol.SeverityHigh, Summary: "WaitGroup.Add called inside goroutine races with Wait()"},
 		{ID: "go/bug/unchecked-type-assert", Category: protocol.CategoryBug, Severity: protocol.SeverityMedium, Summary: "Type assertion without comma-ok check can panic at runtime"},
 		{ID: "go/bug/typed-nil-error", Category: protocol.CategoryBug, Severity: protocol.SeverityHigh, Summary: "Returning a typed nil pointer as error produces a non-nil interface"},
+		{ID: "go/bug/ignored-error", Category: protocol.CategoryBug, Severity: protocol.SeverityMedium, Summary: "Blank identifier discards error from decoding or filesystem mutation"},
 		{ID: "go/bug/vet-diagnostic", Category: protocol.CategoryBug, Severity: protocol.SeverityMedium, Summary: "Diagnostic reported by go vet"},
 	}
 }
@@ -62,6 +63,7 @@ func Analyze(fset *token.FileSet, file *ast.File, filePath string, getLine func(
 		out = append(out, checkWaitGroupInGo(fset, fn.Body, filePath, getLine, lineAllowed)...)
 		out = append(out, checkUncheckedTypeAssert(fset, fn.Body, filePath, getLine, lineAllowed)...)
 		out = append(out, checkTypedNilError(fset, fn, filePath, getLine, lineAllowed)...)
+		out = append(out, checkIgnoredHighImpactError(fset, fn.Body, filePath, getLine, lineAllowed)...)
 	}
 	return out
 }
@@ -658,4 +660,95 @@ func parseVetPosn(root, posn string) (string, int) {
 		return "", 0
 	}
 	return filepath.ToSlash(rel), line
+}
+
+func checkIgnoredHighImpactError(fset *token.FileSet, body *ast.BlockStmt, filePath string, getLine func(int) string, lineAllowed func(int) bool) []protocol.Finding {
+	var out []protocol.Finding
+	ast.Inspect(body, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) == 0 || len(assign.Rhs) == 0 {
+			return true
+		}
+		for _, lhs := range assign.Lhs {
+			id, ok := lhs.(*ast.Ident)
+			if !ok || id.Name != "_" {
+				return true
+			}
+		}
+		for _, rhs := range assign.Rhs {
+			call, ok := rhs.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			callName, highImpact := highImpactIgnoredCallName(call)
+			if !highImpact {
+				continue
+			}
+			line := fset.Position(assign.Pos()).Line
+			if lineAllowed(line) {
+				out = append(out, protocol.Finding{
+					Rule:        "go/bug/ignored-error",
+					Category:    protocol.CategoryBug,
+					Severity:    protocol.SeverityMedium,
+					Confidence:  protocol.ConfidenceHigh,
+					File:        filePath,
+					Line:        line,
+					Message:     "Error return discarded for " + callName + " via blank identifier",
+					Evidence:    getLine(line),
+					Remediation: "Check and handle or propagate the error returned by " + callName + " instead of discarding it with '_'.",
+				})
+			}
+		}
+		return true
+	})
+	return out
+}
+
+func highImpactIgnoredCallName(call *ast.CallExpr) (string, bool) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	if pkg, ok := sel.X.(*ast.Ident); ok {
+		switch pkg.Name {
+		case "json", "yaml", "xml", "toml":
+			if sel.Sel.Name == "Unmarshal" {
+				if len(call.Args) > 0 && isStaticByteOrStringExpr(call.Args[0]) {
+					return "", false
+				}
+				return pkg.Name + "." + sel.Sel.Name, true
+			}
+		case "os":
+			switch sel.Sel.Name {
+			case "WriteFile", "Remove", "RemoveAll", "Rename", "MkdirAll", "Chmod", "Chown":
+				return "os." + sel.Sel.Name, true
+			}
+		case "filepath":
+			if sel.Sel.Name == "EvalSymlinks" {
+				return "filepath.EvalSymlinks", true
+			}
+		}
+	}
+	if sel.Sel.Name == "Decode" && len(call.Args) >= 1 {
+		return "Decode", true
+	}
+	return "", false
+}
+
+func isStaticByteOrStringExpr(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.ParenExpr:
+		return isStaticByteOrStringExpr(e.X)
+	case *ast.BasicLit:
+		return e.Kind == token.STRING
+	case *ast.CallExpr:
+		if len(e.Args) == 1 && isStaticByteOrStringExpr(e.Args[0]) {
+			if arr, ok := e.Fun.(*ast.ArrayType); ok && arr.Len == nil {
+				if id, ok := arr.Elt.(*ast.Ident); ok && id.Name == "byte" {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

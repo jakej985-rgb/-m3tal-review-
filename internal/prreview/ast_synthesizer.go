@@ -19,6 +19,7 @@ const (
 	TaxonomyCoreLogic       TaxonomyCategory = "Core Logic"
 	TaxonomySecurityAndAuth TaxonomyCategory = "Security & Auth"
 	TaxonomyDepsAndConfig   TaxonomyCategory = "Dependencies & Config"
+	TaxonomyDocs            TaxonomyCategory = "Documentation"
 	TaxonomyTestsAndTooling TaxonomyCategory = "Tests & Tooling"
 )
 
@@ -98,6 +99,12 @@ func analyzeSingleFile(diff *FileDiff, content []byte) *FileSummary {
 	if isSecurity {
 		risk = "High"
 		riskReason = "Security/Auth sensitive code path modified"
+	} else if cat == TaxonomyDocs {
+		risk = "Low"
+		riskReason = "Documentation change"
+	} else if cat == TaxonomyTestsAndTooling {
+		risk = "Low"
+		riskReason = "Test or tooling change"
 	} else if diff.Deletions > 100 || linesChanged > 300 {
 		risk = "High"
 		riskReason = fmt.Sprintf("High change volume (+%d/-%d lines)", diff.Additions, diff.Deletions)
@@ -107,9 +114,6 @@ func analyzeSingleFile(diff *FileDiff, content []byte) *FileSummary {
 	} else if linesChanged > 50 {
 		risk = "Moderate"
 		riskReason = fmt.Sprintf("Moderate logic change (+%d/-%d lines)", diff.Additions, diff.Deletions)
-	} else if cat == TaxonomyTestsAndTooling {
-		risk = "Low"
-		riskReason = "Test or tooling change"
 	}
 
 	summaryText := formatFileSummaryText(diff, cat, symbols)
@@ -147,7 +151,22 @@ func classifyTaxonomy(path string) TaxonomyCategory {
 		return TaxonomyTestsAndTooling
 	}
 
-	// 2. Dependencies & Config
+	// 2. Documentation
+	if strings.HasSuffix(lower, ".md") ||
+		strings.HasSuffix(lower, ".markdown") ||
+		strings.HasSuffix(lower, ".rst") ||
+		strings.HasSuffix(lower, ".txt") ||
+		strings.HasSuffix(lower, ".adoc") ||
+		strings.HasPrefix(lower, "docs/") ||
+		strings.Contains(lower, "/docs/") ||
+		strings.HasPrefix(lower, "wiki/") ||
+		strings.Contains(lower, "/wiki/") ||
+		strings.HasPrefix(base, "license") ||
+		base == "changelog" {
+		return TaxonomyDocs
+	}
+
+	// 3. Dependencies & Config
 	if base == "go.mod" || base == "go.sum" ||
 		base == "package.json" || base == "package-lock.json" ||
 		base == "cargo.toml" || base == "cargo.lock" ||
@@ -160,15 +179,12 @@ func classifyTaxonomy(path string) TaxonomyCategory {
 		return TaxonomyDepsAndConfig
 	}
 
-	// 3. Security & Auth
-	secKeywords := []string{"auth", "token", "secret", "crypto", "permission", "session", "password", "login", "cert", "jwt", "oauth", "rbac", "sanitize", "policy"}
-	for _, kw := range secKeywords {
-		if strings.Contains(lower, kw) {
-			return TaxonomySecurityAndAuth
-		}
+	// 4. Security & Auth (token-bounded so words like "authoring" do not match "auth")
+	if isSecurityPath(lower) {
+		return TaxonomySecurityAndAuth
 	}
 
-	// 4. Architecture & APIs
+	// 5. Architecture & APIs
 	if strings.HasPrefix(lower, "api/") ||
 		strings.Contains(lower, "/api/") ||
 		strings.HasPrefix(lower, "proto/") ||
@@ -183,8 +199,32 @@ func classifyTaxonomy(path string) TaxonomyCategory {
 		return TaxonomyArchAndAPI
 	}
 
-	// 5. Default: Core Logic
+	// 6. Default: Core Logic
 	return TaxonomyCoreLogic
+}
+
+var pathTokenSplitRe = regexp.MustCompile(`[/\\._-]+`)
+
+func isSecurityPath(lowerSlashPath string) bool {
+	exactOrPlural := map[string]bool{
+		"auth": true, "authn": true, "authz": true, "unauth": true,
+		"token": true, "secret": true, "crypto": true, "permission": true,
+		"session": true, "password": true, "passwd": true, "login": true,
+		"cert": true, "certificate": true, "jwt": true, "rbac": true,
+		"sanitize": true, "sanitizer": true, "policy": true,
+	}
+	for _, tok := range pathTokenSplitRe.Split(lowerSlashPath, -1) {
+		if tok == "" {
+			continue
+		}
+		if exactOrPlural[tok] || (strings.HasSuffix(tok, "s") && exactOrPlural[strings.TrimSuffix(tok, "s")]) {
+			return true
+		}
+		if strings.HasPrefix(tok, "oauth") || strings.HasPrefix(tok, "authenticat") || strings.HasPrefix(tok, "authoriz") {
+			return true
+		}
+	}
+	return false
 }
 
 func extractModifiedSymbols(path string, diff *FileDiff, content []byte) []string {
@@ -220,6 +260,8 @@ func extractModifiedSymbols(path string, diff *FileDiff, content []byte) []strin
 		return extractPHPSymbols(content, changedLines)
 	case ".sh", ".bash", ".zsh":
 		return extractShellSymbols(content, changedLines)
+	case ".md", ".markdown", ".rst", ".txt", ".adoc", ".json", ".yaml", ".yml", ".toml", ".sum", ".lock":
+		return nil
 	default:
 		return extractGenericSymbols(content, changedLines)
 	}

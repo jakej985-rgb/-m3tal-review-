@@ -202,4 +202,16 @@ func TestEntropyRuleEdgeCases(t *testing.T) {
 	if got := rule.Check(tmplDiff); len(got) != 0 {
 		t.Errorf("expected 0 findings for template path, got %+v", got)
 	}
+
+	// Default/short env assignment inside string literal must not trigger on the env var name's entropy
+	envDefaultDiff := makeDiff("stacks.go", "Variables: []string{\"GF_SECURITY_ADMIN_PASSWORD=admin\"},\n")
+	if got := rule.Check(envDefaultDiff); len(got) != 0 {
+		t.Errorf("expected 0 findings for short env default inside quotes, got %+v", got)
+	}
+
+	// Real high-entropy secret inside KEY=VALUE string literal must still be flagged
+	envSecretDiff := makeDiff("stacks.go", "Variables: []string{\"API_SECRET=k9XmP2qL8vR4wN7zB3cF6hJ1tY5uA8eD\"},\n")
+	if got := rule.Check(envSecretDiff); len(got) != 1 || got[0].Rule != "high-entropy-secret" {
+		t.Errorf("expected 1 high-entropy-secret finding for real secret in KEY=VALUE literal, got %+v", got)
+	}
 }
