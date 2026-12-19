@@ -72,6 +72,44 @@ func TestPostfixDivisionDoesNotHideEvalCall(t *testing.T) {
 	}
 }
 
+func TestDOMXSSStaticInnerHTMLIsNotFlagged(t *testing.T) {
+	src := "export function render(target: HTMLElement, value: string): void {\n" +
+		"  target.innerHTML = '';\n" +
+		"  target.innerHTML = '<p class=\"empty\">Waiting.</p>';\n" +
+		"  target.outerHTML = \"\";\n" +
+		"  target.innerHTML = `<p>static</p>`;\n" +
+		"  target.innerHTML = value.length ? '<p>a</p>' : '<p>b</p>';\n" +
+		"  target.innerHTML = value;\n" +
+		"  target.innerHTML = `<p>${value}</p>`;\n" +
+		"  target.innerHTML = esc(value);\n" +
+		"}\n"
+	out := (App{}).Run(protocol.Input{
+		Protocol: protocol.Version,
+		Files: []protocol.File{{
+			Path:    "static.ts",
+			Status:  "added",
+			Content: src,
+		}},
+	})
+
+	got := make(map[int]bool)
+	for _, f := range out.Findings {
+		if f.Rule == "ts/security/dom-xss" {
+			got[f.Line] = true
+		}
+	}
+	for _, line := range []int{7, 8, 9} {
+		if !got[line] {
+			t.Fatalf("expected ts/security/dom-xss on dynamic line %d, got %v", line, got)
+		}
+	}
+	for _, line := range []int{2, 3, 4, 5, 6} {
+		if got[line] {
+			t.Fatalf("static innerHTML on line %d must not produce a finding: %v", line, got)
+		}
+	}
+}
+
 func TestHTMLInlineScriptScanning(t *testing.T) {
 	html := `<!doctype html>
 <html>
