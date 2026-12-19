@@ -1,6 +1,10 @@
 package security
 
-import "testing"
+import (
+	"strconv"
+	"strings"
+	"testing"
+)
 
 func TestSQLiRuleFindsFormattedQueries(t *testing.T) {
 	diff := `diff --git a/db.go b/db.go
@@ -31,6 +35,74 @@ func TestSQLiRuleFindsGoSprintfInQuery(t *testing.T) {
 `
 	if got := (SQLiRule{}).Check(diff); len(got) != 1 {
 		t.Fatalf("findings = %+v; want 1", got)
+	}
+}
+
+func TestSQLiRuleSkipsIntegerOnlyPragma(t *testing.T) {
+	diff := `diff --git a/history_test.go b/history_test.go
+--- a/history_test.go
++++ b/history_test.go
+@@ -0,0 +1,12 @@
++package main
++
++import (
++	"database/sql"
++	"fmt"
++)
++
++func cap(db *sql.DB) {
++	var pages int
++	_, err := db.Exec(fmt.Sprintf("PRAGMA max_page_count = %d", pages))
++	_ = err
++}
+`
+	if got := (SQLiRule{}).Check(diff); len(got) != 0 {
+		t.Fatalf("findings = %+v; want none for integer-only PRAGMA", got)
+	}
+}
+
+func TestSQLiRuleStillFlagsUnsafePragmaAndQueries(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "string variable",
+			body: `func cap(db *sql.DB) {
+	var pages string
+	_, err := db.Exec(fmt.Sprintf("PRAGMA max_page_count = %d", pages))
+	_ = err
+}`,
+		},
+		{
+			name: "string format verb",
+			body: `func cap(db *sql.DB) {
+	var pages int
+	_, err := db.Exec(fmt.Sprintf("PRAGMA cache_size = %s", pages))
+	_ = err
+}`,
+		},
+		{
+			name: "non pragma query",
+			body: `func cap(db *sql.DB) {
+	var pages int
+	_, err := db.Query(fmt.Sprintf("SELECT * FROM t WHERE id = %d", pages))
+	_ = err
+}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			file := "package main\n\nimport (\n\t\"database/sql\"\n\t\"fmt\"\n)\n\n" + tc.body + "\n"
+			lines := strings.Count(file, "\n")
+			diff := "diff --git a/test.go b/test.go\n--- a/test.go\n+++ b/test.go\n@@ -0,0 +1," + strconv.Itoa(lines) + " @@\n"
+			for _, line := range strings.Split(strings.TrimSuffix(file, "\n"), "\n") {
+				diff += "+" + line + "\n"
+			}
+			if got := (SQLiRule{}).Check(diff); len(got) == 0 {
+				t.Fatalf("findings = %+v; want a finding for %s", got, tc.name)
+			}
+		})
 	}
 }
 
