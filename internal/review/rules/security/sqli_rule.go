@@ -122,6 +122,10 @@ func (r SQLiRule) CheckContext(ctx context.Context, diff string) []rulekit.Findi
 		fileLanguage := (language.CodeChecker{}).Language(block.File)
 		code := string(rulekit.MaskNonCode(block.File, block.Text))
 		codeMask := rulekit.SourceCodeMask(block.File, block.Text)
+		var safeGoLines map[int]bool
+		if fileLanguage == language.LanguageGo {
+			safeGoLines = safeGoSQLPragmaLines(block.File, block.Text)
+		}
 		for _, sqliPattern := range sqliPatterns {
 			if sqliPattern.language != fileLanguage {
 				continue
@@ -135,6 +139,9 @@ func (r SQLiRule) CheckContext(ctx context.Context, diff string) []rulekit.Findi
 					continue
 				}
 				if !rulekit.MatchTouchesAdded(block, search, match[0], match[1]) {
+					continue
+				}
+				if safeGoLines[rulekit.LineAtOffset(1, search, match[0])] {
 					continue
 				}
 				line := rulekit.LineAtOffset(block.FirstLine, search, match[0])
