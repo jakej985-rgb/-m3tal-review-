@@ -77,9 +77,16 @@ func (r XSSRule) CheckContext(ctx context.Context, diff string) []rulekit.Findin
 				continue
 			}
 			for _, match := range xssPattern.pattern.FindAllStringIndex(code, -1) {
-				if rulekit.MatchTouchesAdded(block, code, match[0], match[1]) {
-					report(match[0], xssPattern.message)
+				if !rulekit.MatchTouchesAdded(block, code, match[0], match[1]) {
+					continue
 				}
+				matched := code[match[0]:match[1]]
+				staticAssignment := strings.Contains(matched, "=") &&
+					(strings.HasPrefix(matched, ".innerHTML") || strings.HasPrefix(matched, ".outerHTML"))
+				if staticAssignment && rulekit.StaticStringRHSAt(block.Text, match[1]) {
+					continue
+				}
+				report(match[0], xssPattern.message)
 			}
 		}
 		if !templateFile {

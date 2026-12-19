@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/jakej985-rgb/m3tal-review/internal/review/rulekit"
 	"github.com/jakej985-rgb/m3tal-review/protocol"
 )
 
@@ -50,12 +51,17 @@ func Analyze(filePath, content string, maskedLines, rawLines []string, allowed f
 				Evidence: rawTrimmed, Remediation: "Use execFile() or spawn() with an explicit argument array.",
 			})
 		}
-		if reDOMXSS.MatchString(trimmed) {
-			out = append(out, protocol.Finding{
-				Rule: "ts/security/dom-xss", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Confidence: protocol.ConfidenceHigh,
-				File: filePath, Line: lineNum, Message: "Potential DOM XSS via HTML sink assignment",
-				Evidence: rawTrimmed, Remediation: "Use textContent or sanitize HTML with DOMPurify before rendering.",
-			})
+		if loc := reDOMXSS.FindStringIndex(mLine); loc != nil {
+			matched := mLine[loc[0]:loc[1]]
+			staticAssignment := strings.Contains(matched, "=") &&
+				(strings.HasPrefix(matched, ".innerHTML") || strings.HasPrefix(matched, ".outerHTML"))
+			if !(staticAssignment && i < len(rawLines) && rulekit.StaticStringRHSAt(strings.Join(rawLines[i:], "\n"), loc[1])) {
+				out = append(out, protocol.Finding{
+					Rule: "ts/security/dom-xss", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Confidence: protocol.ConfidenceHigh,
+					File: filePath, Line: lineNum, Message: "Potential DOM XSS via HTML sink assignment",
+					Evidence: rawTrimmed, Remediation: "Use textContent or sanitize HTML with DOMPurify before rendering.",
+				})
+			}
 		}
 	}
 	return out
