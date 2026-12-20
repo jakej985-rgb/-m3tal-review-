@@ -16,10 +16,123 @@ type sourceToken struct {
 // lexBraceSource returns identifiers and punctuation, discarding comments and
 // literal text while scanning executable expressions inside template literals.
 func lexBraceSource(source string) []sourceToken {
+	return lexBraceSourceWithJSX(source, false)
+}
+
+type jsxLexMode int
+
+const (
+	lexModeJS jsxLexMode = iota
+	lexModeJSXTag
+	lexModeJSXText
+)
+
+type jsxLexFrame struct {
+	mode       jsxLexMode
+	closingTag bool
+	braceDepth int
+}
+
+func isJSXTagNameStart(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+}
+
+func jsxTagCanStart(tokens []sourceToken, source string, ltIdx int) bool {
+	if ltIdx > 0 {
+		prev := source[ltIdx-1]
+		if (prev >= '0' && prev <= '9') || prev == ')' || prev == ']' || isSourceIdentPart(prev) {
+			return false
+		}
+	}
+	if len(tokens) == 0 {
+		return true
+	}
+	last := tokens[len(tokens)-1].text
+	switch last {
+	case "(", "{", "[", ";", ",", ":", "?", "=", "=>", "!", "+", "-", "*", "%", "&", "|", "^", "~",
+		"return", "case", "throw", "yield", "await", "export", "default":
+		return true
+	default:
+		return false
+	}
+}
+
+func looksLikeTSGeneric(source string, ltIdx int) bool {
+	limit := ltIdx + 200
+	if limit > len(source) {
+		limit = len(source)
+	}
+	for j := ltIdx + 1; j < limit; j++ {
+		c := source[j]
+		if c == '\n' || c == '{' || c == '}' || c == ';' || c == '"' || c == '\'' || c == '/' {
+			return false
+		}
+		if c == '>' {
+			return false
+		}
+		if c == ',' {
+			return true
+		}
+		if strings.HasPrefix(source[j:], "extends") &&
+			(j == ltIdx+1 || !isSourceIdentPart(source[j-1])) &&
+			j+7 < len(source) && !isSourceIdentPart(source[j+7]) {
+			return true
+		}
+	}
+	return false
+}
+
+func lexBraceSourceWithJSX(source string, allowJSX bool) []sourceToken {
 	var tokens []sourceToken
 	line := 1
+	frames := []jsxLexFrame{{mode: lexModeJS}}
+
 	for i := 0; i < len(source); {
+		top := &frames[len(frames)-1]
 		c := source[i]
+
+		if top.mode == lexModeJSXText {
+			if c == '\n' {
+				line++
+				i++
+				continue
+			}
+			if c == '{' {
+				tokens = append(tokens, sourceToken{text: "{", line: line, start: i, end: i + 1})
+				frames = append(frames, jsxLexFrame{mode: lexModeJS, braceDepth: 1})
+				i++
+				continue
+			}
+			if c == '}' {
+				tokens = append(tokens, sourceToken{text: "}", line: line, start: i, end: i + 1})
+				i++
+				continue
+			}
+			if c == '<' && i+1 < len(source) {
+				if source[i+1] == '/' {
+					tokens = append(tokens, sourceToken{text: "</", line: line, start: i, end: i + 2})
+					frames = append(frames, jsxLexFrame{mode: lexModeJSXTag, closingTag: true})
+					i += 2
+					continue
+				}
+				if source[i+1] == '>' {
+					tokens = append(tokens, sourceToken{text: "<", line: line, start: i, end: i + 1})
+					tokens = append(tokens, sourceToken{text: ">", line: line, start: i + 1, end: i + 2})
+					frames = append(frames, jsxLexFrame{mode: lexModeJSXText})
+					i += 2
+					continue
+				}
+				if isJSXTagNameStart(source[i+1]) {
+					tokens = append(tokens, sourceToken{text: "<", line: line, start: i, end: i + 1})
+					frames = append(frames, jsxLexFrame{mode: lexModeJSXTag})
+					i++
+					continue
+				}
+			}
+			i++
+			continue
+		}
+
 		if c == '\n' {
 			line++
 			i++
@@ -52,6 +165,28 @@ func lexBraceSource(source string) []sourceToken {
 			}
 			continue
 		}
+		if top.mode == lexModeJSXTag {
+			if c == '/' && i+1 < len(source) && source[i+1] == '>' {
+				tokens = append(tokens, sourceToken{text: "/>", line: line, start: i, end: i + 2})
+				frames = frames[:len(frames)-1]
+				i += 2
+				continue
+			}
+			if c == '>' {
+				tokens = append(tokens, sourceToken{text: ">", line: line, start: i, end: i + 1})
+				closing := top.closingTag
+				frames = frames[:len(frames)-1]
+				if closing {
+					if len(frames) > 1 && frames[len(frames)-1].mode == lexModeJSXText {
+						frames = frames[:len(frames)-1]
+					}
+				} else {
+					frames = append(frames, jsxLexFrame{mode: lexModeJSXText})
+				}
+				i++
+				continue
+			}
+		}
 		if c == '<' && i+1 < len(source) && source[i+1] == '/' {
 			tokens = append(tokens, sourceToken{text: "</", line: line, start: i, end: i + 2})
 			i += 2
@@ -62,7 +197,22 @@ func lexBraceSource(source string) []sourceToken {
 			i += 2
 			continue
 		}
-		if c == '/' && regexLiteralCanStart(tokens) {
+		if top.mode == lexModeJS && allowJSX && c == '<' && i+1 < len(source) && jsxTagCanStart(tokens, source, i) {
+			if source[i+1] == '>' {
+				tokens = append(tokens, sourceToken{text: "<", line: line, start: i, end: i + 1})
+				tokens = append(tokens, sourceToken{text: ">", line: line, start: i + 1, end: i + 2})
+				frames = append(frames, jsxLexFrame{mode: lexModeJSXText})
+				i += 2
+				continue
+			}
+			if isJSXTagNameStart(source[i+1]) && !looksLikeTSGeneric(source, i) {
+				tokens = append(tokens, sourceToken{text: "<", line: line, start: i, end: i + 1})
+				frames = append(frames, jsxLexFrame{mode: lexModeJSXTag})
+				i++
+				continue
+			}
+		}
+		if top.mode == lexModeJS && c == '/' && regexLiteralCanStart(tokens) {
 			start := i
 			startLine := line
 			var closed bool
@@ -74,7 +224,7 @@ func lexBraceSource(source string) []sourceToken {
 		}
 		if c == '`' {
 			var templateTokens []sourceToken
-			i = lexTemplateLiteral(source, i, &line, &templateTokens)
+			i = lexTemplateLiteral(source, i, &line, &templateTokens, allowJSX)
 			tokens = append(tokens, templateTokens...)
 			continue
 		}
@@ -131,13 +281,25 @@ func lexBraceSource(source string) []sourceToken {
 		}
 		if strings.ContainsRune("{}();[],:?+-*%&|^~<>", rune(c)) {
 			tokens = append(tokens, sourceToken{text: string(c), line: line, start: i, end: i + 1})
+			if c == '{' {
+				if top.mode == lexModeJSXTag {
+					frames = append(frames, jsxLexFrame{mode: lexModeJS, braceDepth: 1})
+				} else if len(frames) > 1 {
+					top.braceDepth++
+				}
+			} else if c == '}' && top.mode == lexModeJS && len(frames) > 1 {
+				top.braceDepth--
+				if top.braceDepth == 0 {
+					frames = frames[:len(frames)-1]
+				}
+			}
 		}
 		i++
 	}
 	return tokens
 }
 
-func lexTemplateLiteral(source string, start int, line *int, tokens *[]sourceToken) int {
+func lexTemplateLiteral(source string, start int, line *int, tokens *[]sourceToken, allowJSX bool) int {
 	for i := start + 1; i < len(source); {
 		if source[i] == '\\' && i+1 < len(source) {
 			if source[i+1] == '\n' {
@@ -162,7 +324,7 @@ func lexTemplateLiteral(source string, start int, line *int, tokens *[]sourceTok
 				return len(source)
 			}
 			expression := source[expressionStart:expressionEnd]
-			for _, token := range lexBraceSource(expression) {
+			for _, token := range lexBraceSourceWithJSX(expression, allowJSX) {
 				token.line += *line - 1
 				token.start += expressionStart
 				token.end += expressionStart
@@ -324,7 +486,9 @@ type braceControl struct {
 }
 
 func analyzeBraceSlop(file, language, source string, added map[int]bool) []Finding {
-	tokens := lexBraceSource(source)
+	lowerFile := strings.ToLower(file)
+	allowJSX := !strings.HasSuffix(lowerFile, ".ts") && !strings.HasSuffix(lowerFile, ".mts") && !strings.HasSuffix(lowerFile, ".cts")
+	tokens := lexBraceSourceWithJSX(source, allowJSX)
 	if err := braceStructureError(tokens); err != nil {
 		langName := language
 		severity := "high"

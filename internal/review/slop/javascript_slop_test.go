@@ -102,3 +102,54 @@ export function Dashboard() {
 		t.Fatalf("expected code-slop-analysis-error on malformed JSX")
 	}
 }
+
+func TestJSXChildTextSlashesApostrophesAndGenerics(t *testing.T) {
+	jsxSource := `export function StorageCard({ metrics, diskVal }) {
+  const getUsageColor = (v) => (v > 80 ? 'bg-rose-500' : 'bg-teal-400');
+  return (
+    <div>
+      <span>System Storage (/)</span>
+      <div>Primary Disk (/)</div>
+      <p>Don't unmount {metrics.disk_used?.toFixed(1) || 0} / {metrics.disk_total?.toFixed(1) || 0} GB</p>
+      <div className={` + "`bar ${getUsageColor(diskVal)}`" + `} />
+    </div>
+  );
+}
+`
+	repo := stageNonGoSlopSource(t, "StatCardWidget.jsx", jsxSource)
+	findings := (review.SlopRule{RepositoryRoot: repo}).Check(fullSourceDiff("StatCardWidget.jsx", jsxSource))
+	for _, f := range findings {
+		if f.Rule == "code-slop-analysis-error" {
+			t.Fatalf("valid JSX child text with (/) or apostrophes produced analysis error: %+v", f)
+		}
+	}
+
+	tsxSource := `export const identity = <T,>(value: T): T => value;
+export function Box<T extends { label: string }>({ item }: { item: T }) {
+  return <span>{item.label} (/)</span>;
+}
+`
+	repoTSX := stageNonGoSlopSource(t, "Box.tsx", tsxSource)
+	findingsTSX := (review.SlopRule{RepositoryRoot: repoTSX}).Check(fullSourceDiff("Box.tsx", tsxSource))
+	for _, f := range findingsTSX {
+		if f.Rule == "code-slop-analysis-error" {
+			t.Fatalf("valid TSX generics + JSX produced analysis error: %+v", f)
+		}
+	}
+
+	strayBraceJSX := `export function Stray() {
+  return <div>}</div>;
+}
+`
+	repoStray := stageNonGoSlopSource(t, "Stray.jsx", strayBraceJSX)
+	strayFindings := (review.SlopRule{RepositoryRoot: repoStray}).Check(fullSourceDiff("Stray.jsx", strayBraceJSX))
+	foundStray := false
+	for _, f := range strayFindings {
+		if f.Rule == "code-slop-analysis-error" {
+			foundStray = true
+		}
+	}
+	if !foundStray {
+		t.Fatalf("expected stray '}' in JSX text to still produce code-slop-analysis-error, got: %+v", strayFindings)
+	}
+}
