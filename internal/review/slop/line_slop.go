@@ -225,14 +225,14 @@ func dupBlockAllComments(lines []string) bool {
 
 func dupBlockSubstantive(lines []string) bool {
 	letters, operators := 0, 0
-	nonClosingOrImport := false
+	substantiveLines := 0
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue
 		}
 		if !isClosingDelimiterOrImportLine(trimmed) {
-			nonClosingOrImport = true
+			substantiveLines++
 		}
 		for i := 0; i < len(line); i++ {
 			c := line[i]
@@ -244,7 +244,7 @@ func dupBlockSubstantive(lines []string) bool {
 			}
 		}
 	}
-	return nonClosingOrImport && letters >= 4 && operators >= 2
+	return substantiveLines >= 2 && letters >= 4 && operators >= 2
 }
 
 func isClosingDelimiterOrImportLine(trimmed string) bool {

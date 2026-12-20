@@ -478,3 +478,33 @@ function PanelsTwo() {
 		t.Fatal("expected closing JSX tags alone not to be flagged as Duplicated code block")
 	}
 }
+
+func TestDuplicateBlockSkipsClosingBracesWithSingleReturn(t *testing.T) {
+	source := `package sys
+
+import "strings"
+
+func findA(lines []string) string {
+	for _, line := range lines {
+		if strings.HasPrefix(line, "A:") {
+			if v := strings.TrimSpace(line); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func findB(lines []string, prefix string) string {
+	for _, line := range lines {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(line, prefix))
+		}
+	}
+	return ""
+}
+`
+	if hasMessage(slopFindings(t, "gpu.go", source), "Duplicated code block") {
+		t.Fatal("expected closing-brace + single return \"\" tail not to be flagged as Duplicated code block")
+	}
+}
