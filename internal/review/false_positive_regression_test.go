@@ -138,6 +138,65 @@ export async function getUserById(db: any, id: number) {
 		}
 	})
 
+	t.Run("GoServerConfigUIDirAndStaticServeFileCleanWhileTaintedDirFires", func(t *testing.T) {
+		cleanDiff := extraDiff("api/server.go", `package api
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+)
+
+type Deps struct {
+	UIDir string
+}
+
+func NewServer(deps Deps, mux *http.ServeMux) {
+	mux.HandleFunc("/api/ping", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.URL.Query().Get("name")
+	})
+	if deps.UIDir != "" {
+		if info, err := os.Stat(filepath.Join(deps.UIDir, "index.html")); err == nil && !info.IsDir() {
+			mux.Handle("/", newStaticUIHandler(deps.UIDir))
+		}
+	}
+}
+
+func newStaticUIHandler(uiDir string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, filepath.Join(uiDir, "index.html"))
+	})
+}
+`)
+		for _, f := range runAllHeuristicRules(cleanDiff) {
+			if f.Rule == "request-taint" {
+				t.Fatalf("config deps.UIDir / static index.html triggered request-taint: %+v", f)
+			}
+		}
+
+		vulnDiff := extraDiff("api/vuln.go", `package api
+
+import (
+	"net/http"
+	"path/filepath"
+)
+
+func handleUI(w http.ResponseWriter, r *http.Request) {
+	uiDir := r.URL.Query().Get("dir")
+	http.ServeFile(w, r, filepath.Join(uiDir, "index.html"))
+}
+`)
+		found := false
+		for _, f := range runAllHeuristicRules(vulnDiff) {
+			if f.Rule == "request-taint" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("expected request-derived uiDir in http.ServeFile to still trigger request-taint")
+		}
+	})
+
 	t.Run("GoSlopIntegerPlusEqualsAndReturnedFileClean", func(t *testing.T) {
 		cleanDiff := extraDiff("iohelper.go", `package iohelper
 

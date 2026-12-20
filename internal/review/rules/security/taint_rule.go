@@ -44,10 +44,6 @@ var (
 	// actually scan os.Stdin, so ordinary config/HTTP unmarshals of file or
 	// response bodies are not treated as request input.
 	goRPCUnmarshalRe = regexp.MustCompile(`json\.Unmarshal\s*\(\s*(?:line\b|req\.Params\b|input\b|msg\b|message\b)[^,\n]{0,160}?,\s*&([A-Za-z_]\w*)`)
-	// Struct fields whose names end in Path/File/Dir/Root carry filesystem
-	// locations (config paths, share/export paths, stack roots). When such a
-	// field flows into a call, the callee parameter is treated as risky.
-	goSelectorPathRe = regexp.MustCompile(`\.[A-Za-z_]\w*(?:Path|File|Dir|Filename|Root)\b`)
 	// Outbound-request sinks: user-influenced URLs reaching HTTP clients.
 	goHTTPRequestSinkRe = regexp.MustCompile(`http\.NewRequest(?:WithContext)?\s*\(|\.Do\s*\(`)
 	goFuncHeaderRe      = regexp.MustCompile(`^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(([^)]*)\)`)
@@ -435,20 +431,16 @@ func propagateTaint(segText string, tainted map[string]bool) (snapshots []map[st
 	return snapshots, stmtStarts
 }
 
-// riskyArg reports whether a call argument carries untrusted or
-// filesystem-location data: tainted identifiers, direct request sources,
-// manifest fields, or (in packages with active taint seeds) struct fields named like paths.
-func riskyArg(text string, tainted map[string]bool, manifestGate, allowFieldPaths bool) bool {
+// riskyArg reports whether a call argument carries untrusted data: tainted
+// identifiers, direct request sources, or manifest fields.
+func riskyArg(text string, tainted map[string]bool, manifestGate bool) bool {
 	if containsTaintedIdent(text, tainted) {
 		return true
 	}
 	if goTaintDirectSourceRe.MatchString(text) {
 		return true
 	}
-	if manifestGate && goManifestSourceRe.MatchString(text) {
-		return true
-	}
-	return allowFieldPaths && goSelectorPathRe.MatchString(text)
+	return manifestGate && goManifestSourceRe.MatchString(text)
 }
 
 // callParamEdge records that a call passed risky data into callee parameters.
@@ -461,7 +453,7 @@ type callParamEdge struct {
 // are risky, and returns the callee parameter names that should be tainted.
 // Uses the post-propagation tainted set (a bounded over-approximation: taint
 // is not tracked per program point for call edges).
-func callParamEdges(segText string, sigs map[string]taintFunc, tainted map[string]bool, manifestGate, allowFieldPaths bool) []callParamEdge {
+func callParamEdges(segText string, sigs map[string]taintFunc, tainted map[string]bool, manifestGate bool) []callParamEdge {
 	var edges []callParamEdge
 	for _, m := range goCallSiteRe.FindAllStringIndex(segText, -1) {
 		name := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(segText[m[0]:m[1]]), "("))
@@ -486,7 +478,7 @@ func callParamEdges(segText string, sigs map[string]taintFunc, tainted map[strin
 			// Apply the same sanitizer treatment as propagateTaint: values
 			// wrapped in guard calls (filepath.Base, validators) are clean.
 			arg = strings.TrimSpace(stripGuardCalls(arg))
-			if arg != "" && riskyArg(arg, tainted, manifestGate, allowFieldPaths) {
+			if arg != "" && riskyArg(arg, tainted, manifestGate) {
 				taintedParams[fn.params[idx]] = true
 			}
 		}
@@ -552,19 +544,12 @@ func (r TaintRule) checkPackage(blocks []rulekit.SourceBlock) []rulekit.Finding 
 	}
 
 	seeds := make([]map[string]bool, len(funcs))
-	pkgHasSeeds := false
 	pkgHasRPCSeeds := false
 	for i, fn := range funcs {
 		segText := codes[fn.blockIdx][fn.seg.start:fn.seg.end]
 		seeds[i] = collectTaintSeeds(segText, rpcPkg)
-		if len(seeds[i]) > 0 {
-			pkgHasSeeds = true
-		}
 		if rpcPkg && goRPCUnmarshalRe.MatchString(segText) {
 			pkgHasRPCSeeds = true
-		}
-		if goTaintDirectSourceRe.MatchString(segText) {
-			pkgHasSeeds = true
 		}
 	}
 
@@ -576,7 +561,7 @@ func (r TaintRule) checkPackage(blocks []rulekit.SourceBlock) []rulekit.Finding 
 			segText := codes[fn.blockIdx][fn.seg.start:fn.seg.end]
 			tainted := initialTaint(seeds[i], fn, paramTaint)
 			propagateTaint(segText, tainted)
-			for _, e := range callParamEdges(segText, sigs, tainted, goManifestFileGateRe.MatchString(segText), pkgHasSeeds) {
+			for _, e := range callParamEdges(segText, sigs, tainted, goManifestFileGateRe.MatchString(segText)) {
 				set := paramTaint[e.callee]
 				if set == nil {
 					set = make(map[string]bool)
@@ -654,8 +639,7 @@ func (r TaintRule) checkPackage(blocks []rulekit.SourceBlock) []rulekit.Finding 
 				}
 			}
 			inferredOnly := fnInferred && scopeTainted && !direct
-			fieldPath := pkgHasSeeds && !direct && !scopeTainted && goSelectorPathRe.MatchString(scope)
-			if !direct && !scopeTainted && !fieldPath {
+			if !direct && !scopeTainted {
 				continue
 			}
 			line := rulekit.LineAtOffset(block.FirstLine, code, fn.seg.start+m[0])
@@ -675,8 +659,6 @@ func (r TaintRule) checkPackage(blocks []rulekit.SourceBlock) []rulekit.Finding 
 				via = "plugin RPC input"
 			} else if scopeTainted && !direct {
 				via = "variable assigned from request input"
-			} else if fieldPath {
-				via = "struct field path"
 			}
 			severity := "high"
 			confidence := "high"
@@ -689,10 +671,6 @@ func (r TaintRule) checkPackage(blocks []rulekit.SourceBlock) []rulekit.Finding 
 				severity = "medium"
 				confidence = "medium"
 				suffix = " (guarded function — verify coverage)"
-			case fieldPath:
-				severity = "medium"
-				confidence = "medium"
-				suffix = " (config/struct path — verify validation)"
 			case inferredOnly && kind == "filesystem/serving":
 				// Taint reached this helper only through a call edge: the
 				// actual risk decision lives at the call site / path
