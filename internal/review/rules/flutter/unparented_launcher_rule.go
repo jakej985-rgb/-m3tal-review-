@@ -70,7 +70,7 @@ func (r UnparentedLauncherRule) CheckContext(ctx context.Context, diff string) [
 			}
 
 			if externalLauncherCallRe.MatchString(trimmed) {
-				if block.AddedLines[lineNum] || r.WorkingTree || len(block.AddedLines) > 0 {
+				if rulekit.LineReportableInDiff(block, lineNum, r.WorkingTree) {
 					key := block.File + ":" + strconv.Itoa(lineNum)
 					if !seen[key] {
 						seen[key] = true

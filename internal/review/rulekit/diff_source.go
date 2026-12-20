@@ -199,15 +199,28 @@ func DedupeFinding(seen map[string]bool, file string, lineNum int) bool {
 	return false
 }
 
+// LineReportableInDiff reports whether lineNum should be reported for block b.
+// In diff reviews (whenever AddedLines or DeletedLines exist, or wt is false),
+// only added lines are reportable so unchanged/deleted-only diffs never leak
+// pre-existing issues. Header-only synthetic working-tree diffs (wt && no hunks)
+// remain reportable for full-file unit tests.
+func LineReportableInDiff(b SourceBlock, lineNum int, wt bool) bool {
+	if b.AddedLines[lineNum] {
+		return true
+	}
+	if wt && len(b.AddedLines) == 0 && len(b.DeletedLines) == 0 {
+		return true
+	}
+	return false
+}
+
 func checkReportCondition(allowUnchanged bool, b SourceBlock, lineNum int, wt bool, seen map[string]bool) bool {
-	if !wt {
-		if allowUnchanged {
-			if len(b.AddedLines) > 0 && !b.AddedLines[lineNum] {
-				return false
-			}
-		} else if !b.AddedLines[lineNum] {
+	if len(b.AddedLines) > 0 {
+		if !b.AddedLines[lineNum] {
 			return false
 		}
+	} else if !allowUnchanged && !wt {
+		return false
 	}
 	return !DedupeFinding(seen, b.File, lineNum)
 }

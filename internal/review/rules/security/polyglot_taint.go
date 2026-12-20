@@ -37,9 +37,94 @@ type polyglotFunc struct {
 	params    []string
 	file      string
 	blockIdx  int
+	startIdx  int
+	endIdx    int
 	startLine int
 	endLine   int
 	isRoute   bool
+}
+
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+// containsIdentToken reports whether ident appears as a standalone identifier
+// token in text (not as part of a method selector like `.query` or larger word).
+func containsIdentToken(text, ident string) bool {
+	if ident == "" {
+		return false
+	}
+	searchFrom := 0
+	for searchFrom < len(text) {
+		idx := strings.Index(text[searchFrom:], ident)
+		if idx < 0 {
+			return false
+		}
+		pos := searchFrom + idx
+		end := pos + len(ident)
+		prevOK := pos == 0 || (!isIdentByte(text[pos-1]) && text[pos-1] != '.')
+		nextOK := end == len(text) || !isIdentByte(text[end])
+		if prevOK && nextOK {
+			return true
+		}
+		searchFrom = pos + 1
+	}
+	return false
+}
+
+func sortedTaintVars(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		if m[k] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// firstCallArgument extracts the first top-level argument inside `call(...)`
+// starting at the match of sinkRe on line. For SQL calls like
+// `cursor.execute("SELECT ... WHERE id = %s", (uid,))` or
+// `db.query("SELECT ... WHERE id = $1", [id])`, only the query expression
+// (arg 0) is an injection vector; bound parameter tuples/arrays in arg 1+ are safe.
+func firstSinkArg(line string, sinkRe *regexp.Regexp) string {
+	loc := sinkRe.FindStringIndex(line)
+	if loc == nil {
+		return line
+	}
+	rest := line[loc[1]:]
+	depth := 0
+	var quote byte
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if quote != 0 {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			quote = c
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				return rest[:i]
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				return rest[:i]
+			}
+		}
+	}
+	return rest
 }
 
 func isPythonFile(path string) bool {
@@ -105,9 +190,13 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 
 	funcs := make([]polyglotFunc, 0)
 	sigs := make(map[string]polyglotFunc)
+	maskedLinesByBlock := make([][]string, len(blocks))
 
 	for bIdx, block := range blocks {
-		lines := strings.Split(block.Text, "\n")
+		masked := string(rulekit.MaskComments(block.File, block.Text))
+		lines := strings.Split(masked, "\n")
+		maskedLinesByBlock[bIdx] = lines
+		blockFuncStart := len(funcs)
 		for i, line := range lines {
 			m := pyFuncDefRe.FindStringSubmatch(line)
 			if len(m) >= 3 {
@@ -126,12 +215,21 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 					params:    params,
 					file:      block.File,
 					blockIdx:  bIdx,
+					startIdx:  i,
+					endIdx:    len(lines),
 					startLine: block.FirstLine + i,
+					endLine:   block.FirstLine + len(lines) - 1,
 					isRoute:   isRoute,
 				}
 				funcs = append(funcs, fn)
-				sigs[fnName] = fn
 			}
+		}
+		for k := blockFuncStart; k < len(funcs); k++ {
+			if k+1 < len(funcs) {
+				funcs[k].endIdx = funcs[k+1].startIdx
+				funcs[k].endLine = block.FirstLine + funcs[k].endIdx - 1
+			}
+			sigs[funcs[k].name] = funcs[k]
 		}
 	}
 
@@ -139,8 +237,7 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 	funcSeeds := make([]map[string]bool, len(funcs))
 	for i, fn := range funcs {
 		seeds := make(map[string]bool)
-		block := blocks[fn.blockIdx]
-		lines := strings.Split(block.Text, "\n")
+		lines := maskedLinesByBlock[fn.blockIdx][fn.startIdx:fn.endIdx]
 		// Route handler parameters are automatically seeded as untrusted inputs
 		if fn.isRoute {
 			for _, p := range fn.params {
@@ -170,8 +267,7 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 	for pass := 0; pass < 4; pass++ {
 		changed := false
 		for i, fn := range funcs {
-			block := blocks[fn.blockIdx]
-			lines := strings.Split(block.Text, "\n")
+			lines := maskedLinesByBlock[fn.blockIdx][fn.startIdx:fn.endIdx]
 			localTaint := make(map[string]bool)
 			for s := range funcSeeds[i] {
 				localTaint[s] = true
@@ -187,8 +283,8 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 					lhs := assignMatches[1]
 					rhs := assignMatches[2]
 					if !pyGuardCallRe.MatchString(rhs) {
-						for t := range localTaint {
-							if strings.Contains(rhs, t) {
+						for _, t := range sortedTaintVars(localTaint) {
+							if containsIdentToken(rhs, t) {
 								if !localTaint[lhs] {
 									localTaint[lhs] = true
 								}
@@ -203,15 +299,18 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 					if calleeName == fn.name {
 						continue
 					}
-					callPattern := calleeName + `\s*\(([^)]*)\)`
+					callPattern := `\b` + regexp.QuoteMeta(calleeName) + `\s*\(([^)]*)\)`
 					re := regexp.MustCompile(callPattern)
 					m := re.FindStringSubmatch(line)
 					if len(m) >= 2 {
 						args := strings.Split(m[1], ",")
 						for argIdx, arg := range args {
 							arg = strings.TrimSpace(arg)
-							for t := range localTaint {
-								if strings.Contains(arg, t) {
+							if pyGuardCallRe.MatchString(arg) {
+								continue
+							}
+							for _, t := range sortedTaintVars(localTaint) {
+								if containsIdentToken(arg, t) {
 									// Taint corresponding callee param
 									if argIdx < len(calleeFn.params) {
 										calleeParam := calleeFn.params[argIdx]
@@ -242,7 +341,7 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 
 	for i, fn := range funcs {
 		block := blocks[fn.blockIdx]
-		lines := strings.Split(block.Text, "\n")
+		lines := maskedLinesByBlock[fn.blockIdx][fn.startIdx:fn.endIdx]
 		localTaint := make(map[string]bool)
 		for s := range funcSeeds[i] {
 			localTaint[s] = true
@@ -251,8 +350,8 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 			localTaint[p] = true
 		}
 
-		for lineIdx, line := range lines {
-			lineNum := block.FirstLine + lineIdx
+		for relIdx, line := range lines {
+			lineNum := block.FirstLine + fn.startIdx + relIdx
 
 			// Local assignment propagation
 			assignMatches := pyAssignRe.FindStringSubmatch(line)
@@ -260,8 +359,8 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 				lhs := assignMatches[1]
 				rhs := assignMatches[2]
 				if !pyGuardCallRe.MatchString(rhs) {
-					for t := range localTaint {
-						if strings.Contains(rhs, t) {
+					for _, t := range sortedTaintVars(localTaint) {
+						if containsIdentToken(rhs, t) {
 							localTaint[lhs] = true
 							break
 						}
@@ -270,14 +369,15 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 			}
 
 			// Only report on added or modified lines in diff
-			if !block.AddedLines[lineNum] && len(block.AddedLines) > 0 {
+			if !block.AddedLines[lineNum] {
 				continue
 			}
 
-			// Check SQL sinks
+			// Check SQL sinks (inspecting only the query argument so parameterized queries stay clean)
 			if pySQLSinkRe.MatchString(line) {
-				for t := range localTaint {
-					if strings.Contains(line, t) {
+				queryArg := firstSinkArg(line, pySQLSinkRe)
+				for _, t := range sortedTaintVars(localTaint) {
+					if containsIdentToken(queryArg, t) {
 						key := fmt.Sprintf("%s:%d:sql", block.File, lineNum)
 						if !seen[key] {
 							seen[key] = true
@@ -288,6 +388,7 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 								Confidence:  "High",
 								File:        block.File,
 								Line:        lineNum,
+								Signature:   "py-sql:" + fn.name + ":" + t,
 								Message:     fmt.Sprintf("Tainted request data flows into SQL sink; untrusted variable %q passed to database execute", t),
 								Remediation: "Use parameterized queries (e.g. cursor.execute('SELECT ... WHERE id = %s', (id,))) instead of formatting untrusted input.",
 								Explanation: &model.FindingExplanation{
@@ -304,8 +405,8 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 
 			// Check Shell sinks
 			if pyShellSinkRe.MatchString(line) {
-				for t := range localTaint {
-					if strings.Contains(line, t) {
+				for _, t := range sortedTaintVars(localTaint) {
+					if containsIdentToken(line, t) {
 						key := fmt.Sprintf("%s:%d:shell", block.File, lineNum)
 						if !seen[key] {
 							seen[key] = true
@@ -316,6 +417,7 @@ func checkPythonCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 								Confidence:  "High",
 								File:        block.File,
 								Line:        lineNum,
+								Signature:   "py-shell:" + fn.name + ":" + t,
 								Message:     fmt.Sprintf("Tainted request data flows into shell command sink; untrusted variable %q passed to execution call", t),
 								Remediation: "Avoid shell command execution with untrusted input; pass argument lists to subprocess.run(shell=False).",
 								Explanation: &model.FindingExplanation{
@@ -344,9 +446,13 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 
 	funcs := make([]polyglotFunc, 0)
 	sigs := make(map[string]polyglotFunc)
+	maskedLinesByBlock := make([][]string, len(blocks))
 
 	for bIdx, block := range blocks {
-		lines := strings.Split(block.Text, "\n")
+		masked := string(rulekit.MaskComments(block.File, block.Text))
+		lines := strings.Split(masked, "\n")
+		maskedLinesByBlock[bIdx] = lines
+		blockFuncStart := len(funcs)
 		for i, line := range lines {
 			m := tsFuncDefRe.FindStringSubmatch(line)
 			if len(m) >= 5 {
@@ -363,12 +469,21 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 						params:    params,
 						file:      block.File,
 						blockIdx:  bIdx,
+						startIdx:  i,
+						endIdx:    len(lines),
 						startLine: block.FirstLine + i,
+						endLine:   block.FirstLine + len(lines) - 1,
 					}
 					funcs = append(funcs, fn)
-					sigs[fnName] = fn
 				}
 			}
+		}
+		for k := blockFuncStart; k < len(funcs); k++ {
+			if k+1 < len(funcs) {
+				funcs[k].endIdx = funcs[k+1].startIdx
+				funcs[k].endLine = block.FirstLine + funcs[k].endIdx - 1
+			}
+			sigs[funcs[k].name] = funcs[k]
 		}
 	}
 
@@ -376,8 +491,7 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 	funcSeeds := make([]map[string]bool, len(funcs))
 	for i, fn := range funcs {
 		seeds := make(map[string]bool)
-		block := blocks[fn.blockIdx]
-		lines := strings.Split(block.Text, "\n")
+		lines := maskedLinesByBlock[fn.blockIdx][fn.startIdx:fn.endIdx]
 
 		for _, line := range lines {
 			if tsExpressSourceRe.MatchString(line) || tsNextSourceRe.MatchString(line) {
@@ -386,6 +500,12 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 					rhs := dest[2]
 					if !tsGuardCallRe.MatchString(rhs) {
 						for _, id := range strings.Split(dest[1], ",") {
+							if colon := strings.IndexByte(id, ':'); colon >= 0 {
+								id = id[colon+1:]
+							}
+							if eq := strings.IndexByte(id, '='); eq >= 0 {
+								id = id[:eq]
+							}
 							id = strings.TrimSpace(id)
 							if id != "" {
 								seeds[id] = true
@@ -411,8 +531,7 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 	for pass := 0; pass < 4; pass++ {
 		changed := false
 		for i, fn := range funcs {
-			block := blocks[fn.blockIdx]
-			lines := strings.Split(block.Text, "\n")
+			lines := maskedLinesByBlock[fn.blockIdx][fn.startIdx:fn.endIdx]
 			localTaint := make(map[string]bool)
 			for s := range funcSeeds[i] {
 				localTaint[s] = true
@@ -427,8 +546,8 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 					lhs := assign[1]
 					rhs := assign[2]
 					if !tsGuardCallRe.MatchString(rhs) {
-						for t := range localTaint {
-							if strings.Contains(rhs, t) {
+						for _, t := range sortedTaintVars(localTaint) {
+							if containsIdentToken(rhs, t) {
 								if !localTaint[lhs] {
 									localTaint[lhs] = true
 								}
@@ -443,15 +562,18 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 					if calleeName == fn.name {
 						continue
 					}
-					callPattern := calleeName + `\s*\(([^)]*)\)`
+					callPattern := `(?:^|[^A-Za-z0-9_$.])` + regexp.QuoteMeta(calleeName) + `\s*\(([^)]*)\)`
 					re := regexp.MustCompile(callPattern)
 					m := re.FindStringSubmatch(line)
 					if len(m) >= 2 {
 						args := strings.Split(m[1], ",")
 						for argIdx, arg := range args {
 							arg = strings.TrimSpace(arg)
-							for t := range localTaint {
-								if strings.Contains(arg, t) {
+							if tsGuardCallRe.MatchString(arg) {
+								continue
+							}
+							for _, t := range sortedTaintVars(localTaint) {
+								if containsIdentToken(arg, t) {
 									if argIdx < len(calleeFn.params) {
 										calleeParam := calleeFn.params[argIdx]
 										if paramTaint[calleeName] == nil {
@@ -478,10 +600,11 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 	// 3. Scan for sinks with converged taint
 	var findings []rulekit.Finding
 	seen := make(map[string]bool)
+	tsSafeArrayExecRe := regexp.MustCompile(`\b(?:execFile|execFileSync|spawn|spawnSync|fork)\s*\(`)
 
 	for i, fn := range funcs {
 		block := blocks[fn.blockIdx]
-		lines := strings.Split(block.Text, "\n")
+		lines := maskedLinesByBlock[fn.blockIdx][fn.startIdx:fn.endIdx]
 		localTaint := make(map[string]bool)
 		for s := range funcSeeds[i] {
 			localTaint[s] = true
@@ -490,16 +613,16 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 			localTaint[p] = true
 		}
 
-		for lineIdx, line := range lines {
-			lineNum := block.FirstLine + lineIdx
+		for relIdx, line := range lines {
+			lineNum := block.FirstLine + fn.startIdx + relIdx
 
 			// Local assignment propagation
 			if assign := tsAssignRe.FindStringSubmatch(line); len(assign) >= 3 {
 				lhs := assign[1]
 				rhs := assign[2]
 				if !tsGuardCallRe.MatchString(rhs) {
-					for t := range localTaint {
-						if strings.Contains(rhs, t) {
+					for _, t := range sortedTaintVars(localTaint) {
+						if containsIdentToken(rhs, t) {
 							localTaint[lhs] = true
 							break
 						}
@@ -507,14 +630,15 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 				}
 			}
 
-			if !block.AddedLines[lineNum] && len(block.AddedLines) > 0 {
+			if !block.AddedLines[lineNum] {
 				continue
 			}
 
-			// Check SQL sinks: db.query(sql)
+			// Check SQL sinks: db.query(sql) — inspect only query argument so parameterized queries stay clean
 			if tsSQLSinkRe.MatchString(line) {
-				for t := range localTaint {
-					if strings.Contains(line, t) {
+				queryArg := firstSinkArg(line, tsSQLSinkRe)
+				for _, t := range sortedTaintVars(localTaint) {
+					if containsIdentToken(queryArg, t) {
 						key := fmt.Sprintf("%s:%d:sql", block.File, lineNum)
 						if !seen[key] {
 							seen[key] = true
@@ -525,6 +649,7 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 								Confidence:  "High",
 								File:        block.File,
 								Line:        lineNum,
+								Signature:   "ts-sql:" + fn.name + ":" + t,
 								Message:     fmt.Sprintf("Tainted request data flows into SQL query sink; untrusted variable %q passed to database execute", t),
 								Remediation: "Use parameterized queries or ORM query builders (e.g. db.query('SELECT ... WHERE id = $1', [id])).",
 								Explanation: &model.FindingExplanation{
@@ -539,10 +664,14 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 				}
 			}
 
-			// Check Shell sinks: child_process.exec(cmd)
+			// Check Shell sinks: child_process.exec(cmd) (for execFile/spawn, only command arg 0 is dangerous unless shell:true)
 			if tsShellSinkRe.MatchString(line) {
-				for t := range localTaint {
-					if strings.Contains(line, t) {
+				shellTarget := line
+				if tsSafeArrayExecRe.MatchString(line) && !strings.Contains(line, "shell:") {
+					shellTarget = firstSinkArg(line, tsShellSinkRe)
+				}
+				for _, t := range sortedTaintVars(localTaint) {
+					if containsIdentToken(shellTarget, t) {
 						key := fmt.Sprintf("%s:%d:shell", block.File, lineNum)
 						if !seen[key] {
 							seen[key] = true
@@ -553,6 +682,7 @@ func checkTypeScriptCrossFile(blocks []rulekit.SourceBlock) []rulekit.Finding {
 								Confidence:  "High",
 								File:        block.File,
 								Line:        lineNum,
+								Signature:   "ts-shell:" + fn.name + ":" + t,
 								Message:     fmt.Sprintf("Tainted request data flows into shell execution sink; untrusted variable %q passed to exec call", t),
 								Remediation: "Avoid shell command execution with untrusted input; use execFile or spawn without shell expansion.",
 								Explanation: &model.FindingExplanation{

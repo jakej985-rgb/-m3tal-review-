@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"github.com/jakej985-rgb/m3tal-review/internal/review/rulekit"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -61,15 +59,8 @@ func (r ResourceLeakRule) CheckContext(ctx context.Context, diff string) []rulek
 		}
 
 		fileText := ""
-		if r.RepositoryRoot != "" {
-			if data, err := os.ReadFile(filepath.Join(r.RepositoryRoot, filePath)); err == nil {
-				fileText = string(data)
-			}
-		}
-		if fileText == "" {
-			if data, err := os.ReadFile(filePath); err == nil {
-				fileText = string(data)
-			}
+		if data, err := rulekit.ReadRuleSource(r.RepositoryRoot, filePath, r.WorkingTree); err == nil {
+			fileText = string(data)
 		}
 
 		blocks := rulekit.FileDiffSourceBlocks(fileDiff)

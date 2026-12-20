@@ -90,7 +90,7 @@ func (r OrphanedTestsRule) CheckContext(ctx context.Context, diff string) []rule
 					}
 				}
 
-				if block.AddedLines[lineNum] || r.WorkingTree || len(block.AddedLines) > 0 {
+				if rulekit.LineReportableInDiff(block, lineNum, r.WorkingTree) {
 					key := block.File + ":" + strconv.Itoa(lineNum)
 					if !seen[key] {
 						seen[key] = true
@@ -112,17 +112,25 @@ func (r OrphanedTestsRule) CheckContext(ctx context.Context, diff string) []rule
 }
 
 func resolveContainedDir(repoRoot, subDir string) (string, bool) {
-	if repoRoot == "" || subDir == "" || filepath.IsAbs(subDir) {
+	if repoRoot == "" || subDir == "" || filepath.IsAbs(subDir) || !filepath.IsLocal(subDir) {
 		return "", false
 	}
 	absRoot, err := filepath.Abs(repoRoot)
 	if err != nil {
 		return "", false
 	}
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		resolvedRoot = absRoot
+	}
 	target := filepath.Join(absRoot, filepath.Clean(subDir))
-	rel, err := filepath.Rel(absRoot, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	resolvedTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
 		return "", false
 	}
-	return target, true
+	rel, err := filepath.Rel(resolvedRoot, resolvedTarget)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	return resolvedTarget, true
 }

@@ -387,7 +387,7 @@ func (ResolvedPathRule) Name() string { return "resolved-path-write" }
 var (
 	resolvedPathRe     = regexp.MustCompile(`filepath\.EvalSymlinks|os\.Readlink`)
 	pathWriteRe        = regexp.MustCompile(`os\.(?:Rename|WriteFile|Create|OpenFile|MkdirAll)\s*\(|ioutil\.WriteFile\s*\(`)
-	resolvedRevalidate = regexp.MustCompile(`\bfilepath\.(?:Rel|IsLocal)\s*\(|\bstrings\.HasPrefix\s*\(`)
+	resolvedRevalidate = regexp.MustCompile(`\bfilepath\.(?:Rel|IsLocal)\s*\(|\bstrings\.HasPrefix\s*\(|(?i)\bsymlinkEscapes\w*\s*\(|(?i)\b(?:validate|ensure)[A-Za-z_]\w*(?:Path|Safe)\w*\s*\(`)
 	goFuncDeclLineRe   = regexp.MustCompile(`^\s*func\b`)
 )
 
@@ -408,12 +408,16 @@ func (r ResolvedPathRule) CheckContext(ctx context.Context, diff string) []rulek
 		for _, span := range splitGoFuncSpans(code) {
 			body := code[span[0]:span[1]]
 			resolve := resolvedPathRe.FindStringIndex(body)
-			if resolve == nil || !pathWriteRe.MatchString(body) {
+			if resolve == nil {
 				continue
 			}
-			// If containment is re-validated after symlink resolution inside the
-			// same function, writes through the resolved path are guarded.
-			if resolvedRevalidate.MatchString(body[resolve[0]:]) {
+			afterResolve := body[resolve[0]:]
+			if !pathWriteRe.MatchString(afterResolve) {
+				continue
+			}
+			// If containment is validated via symlink-escape guards or re-validated
+			// after symlink resolution inside the same function, writes are guarded.
+			if resolvedRevalidate.MatchString(body) {
 				continue
 			}
 			line := rulekit.LineAtOffset(block.FirstLine, code, span[0]+resolve[0])

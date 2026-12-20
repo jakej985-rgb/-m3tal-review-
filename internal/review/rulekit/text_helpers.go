@@ -77,25 +77,36 @@ func IsTestOrFixtureFile(file string) bool {
 }
 
 // IsTestFile reports whether path looks like a unit/integration test file across supported languages.
-func IsTestFile(path string) bool {
-	lower := strings.ToLower(path)
-	return strings.HasSuffix(lower, "_test.go") ||
-		strings.HasSuffix(lower, "_test.dart") ||
-		strings.HasSuffix(lower, "_test.rs") ||
-		strings.HasSuffix(lower, "_test.py") ||
-		strings.HasSuffix(lower, "test.js") ||
-		strings.HasSuffix(lower, "test.ts") ||
-		strings.HasSuffix(lower, ".test.tsx") ||
-		strings.HasSuffix(lower, ".spec.tsx") ||
-		strings.HasSuffix(lower, ".test.jsx") ||
-		strings.HasSuffix(lower, ".spec.jsx") ||
-		strings.HasSuffix(lower, "_test.cpp") ||
-		strings.HasSuffix(lower, "_test.cc") ||
-		strings.HasSuffix(lower, "_test.c") ||
-		strings.HasSuffix(lower, "test.java") ||
-		strings.HasSuffix(lower, "test.kt") ||
-		strings.Contains(lower, "/test/") ||
-		strings.Contains(lower, "/tests/")
+func IsTestFile(filePath string) bool {
+	if IsTestOrFixtureFile(filePath) {
+		return true
+	}
+	slashPath := filepath.ToSlash(filePath)
+	base := path.Base(slashPath)
+	lowerBase := strings.ToLower(base)
+	for _, suffix := range []string{
+		"_test.dart", ".test.mjs", ".test.cjs", ".spec.mjs", ".spec.cjs",
+		"_tests.java", "_tests.kt", "_tests.cs",
+	} {
+		if strings.HasSuffix(lowerBase, suffix) {
+			return true
+		}
+	}
+	// JVM / C# CamelCase convention (*Test.java, *Tests.java, *Test.kt, *Tests.kt):
+	// require capital 'T' (or exact "test.java"/"test.kt") so lowercase words like
+	// "contest.java" or "backtest.kt" are never misclassified as test files.
+	for _, ext := range []string{".java", ".kt"} {
+		if lowerBase == "test"+ext || lowerBase == "tests"+ext ||
+			strings.HasSuffix(base, "Test"+ext) || strings.HasSuffix(base, "Tests"+ext) {
+			return true
+		}
+	}
+	for _, ext := range []string{".js", ".ts", ".jsx", ".tsx"} {
+		if lowerBase == "test"+ext || lowerBase == "tests"+ext || strings.HasSuffix(lowerBase, "_test"+ext) {
+			return true
+		}
+	}
+	return false
 }
 
 // FindMatchingBrace returns the byte index of the '}' matching the '{' at openIdx, or -1.

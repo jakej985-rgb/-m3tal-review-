@@ -156,7 +156,7 @@ var goFuncDeclRe = regexp.MustCompile(`(?m)^func\s`)
 // helpers, escaping functions, numeric parsers, and sanitize/validate/verify/
 // clean/escape/allowlist-style wrappers. Tainted data passing through these is
 // treated as guarded.
-var goGuardCallRe = regexp.MustCompile(`\b(?:filepath\.Base|filepath\.Rel|html\.EscapeString|template\.HTMLEscape|strconv\.Atoi|strconv\.ParseInt|strconv\.ParseUint|strconv\.ParseFloat|url\.QueryEscape|url\.PathEscape|sanitize[A-Za-z_]\w*|validate[A-Za-z_]\w*|verify[A-Za-z_]\w*|clean[A-Za-z_]\w*|escape[A-Za-z_]\w*|allowlist\w*|whitelist\w*)\s*\(`)
+var goGuardCallRe = regexp.MustCompile(`(?i)\b(?:filepath\.Base|filepath\.Rel|filepath\.IsLocal|html\.EscapeString|template\.HTMLEscape|strconv\.Atoi|strconv\.ParseInt|strconv\.ParseUint|strconv\.ParseFloat|url\.QueryEscape|url\.PathEscape|sanitize[A-Za-z_]\w*|validate[A-Za-z_]\w*|verify[A-Za-z_]\w*|clean[A-Za-z_]\w*|escape[A-Za-z_]\w*|allowlist\w*|whitelist\w*|ensure[A-Za-z_]\w*safe\w*|readcontained[A-Za-z_]\w*)\s*\(`)
 
 // goFuncSegment is a top-level function's byte range within a file's code.
 type goFuncSegment struct {
@@ -255,7 +255,7 @@ func stmtIndexAt(starts []int, offset int) int {
 
 // goValidatorCallRe matches validation-style calls that gate their argument
 // (as opposed to transformers whose return value is the clean data).
-var goValidatorCallRe = regexp.MustCompile(`\b(?:sanitize[A-Za-z_]\w*|validate[A-Za-z_]\w*|verify[A-Za-z_]\w*|allowlist\w*|whitelist\w*)\s*\(`)
+var goValidatorCallRe = regexp.MustCompile(`(?i)\b(?:filepath\.IsLocal|sanitize[A-Za-z_]\w*|validate[A-Za-z_]\w*|verify[A-Za-z_]\w*|allowlist\w*|whitelist\w*|ensure[A-Za-z_]\w*safe\w*)\s*\(`)
 
 // validatedIdents returns identifiers passed as whole arguments to
 // validator calls within a line.
@@ -437,8 +437,8 @@ func propagateTaint(segText string, tainted map[string]bool) (snapshots []map[st
 
 // riskyArg reports whether a call argument carries untrusted or
 // filesystem-location data: tainted identifiers, direct request sources,
-// manifest fields, or struct fields named like paths.
-func riskyArg(text string, tainted map[string]bool, manifestGate bool) bool {
+// manifest fields, or (in packages with active taint seeds) struct fields named like paths.
+func riskyArg(text string, tainted map[string]bool, manifestGate, allowFieldPaths bool) bool {
 	if containsTaintedIdent(text, tainted) {
 		return true
 	}
@@ -448,7 +448,7 @@ func riskyArg(text string, tainted map[string]bool, manifestGate bool) bool {
 	if manifestGate && goManifestSourceRe.MatchString(text) {
 		return true
 	}
-	return goSelectorPathRe.MatchString(text)
+	return allowFieldPaths && goSelectorPathRe.MatchString(text)
 }
 
 // callParamEdge records that a call passed risky data into callee parameters.
@@ -461,7 +461,7 @@ type callParamEdge struct {
 // are risky, and returns the callee parameter names that should be tainted.
 // Uses the post-propagation tainted set (a bounded over-approximation: taint
 // is not tracked per program point for call edges).
-func callParamEdges(segText string, sigs map[string]taintFunc, tainted map[string]bool, manifestGate bool) []callParamEdge {
+func callParamEdges(segText string, sigs map[string]taintFunc, tainted map[string]bool, manifestGate, allowFieldPaths bool) []callParamEdge {
 	var edges []callParamEdge
 	for _, m := range goCallSiteRe.FindAllStringIndex(segText, -1) {
 		name := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(segText[m[0]:m[1]]), "("))
@@ -486,7 +486,7 @@ func callParamEdges(segText string, sigs map[string]taintFunc, tainted map[strin
 			// Apply the same sanitizer treatment as propagateTaint: values
 			// wrapped in guard calls (filepath.Base, validators) are clean.
 			arg = strings.TrimSpace(stripGuardCalls(arg))
-			if arg != "" && riskyArg(arg, tainted, manifestGate) {
+			if arg != "" && riskyArg(arg, tainted, manifestGate, allowFieldPaths) {
 				taintedParams[fn.params[idx]] = true
 			}
 		}
@@ -552,8 +552,20 @@ func (r TaintRule) checkPackage(blocks []rulekit.SourceBlock) []rulekit.Finding 
 	}
 
 	seeds := make([]map[string]bool, len(funcs))
+	pkgHasSeeds := false
+	pkgHasRPCSeeds := false
 	for i, fn := range funcs {
-		seeds[i] = collectTaintSeeds(codes[fn.blockIdx][fn.seg.start:fn.seg.end], rpcPkg)
+		segText := codes[fn.blockIdx][fn.seg.start:fn.seg.end]
+		seeds[i] = collectTaintSeeds(segText, rpcPkg)
+		if len(seeds[i]) > 0 {
+			pkgHasSeeds = true
+		}
+		if rpcPkg && goRPCUnmarshalRe.MatchString(segText) {
+			pkgHasRPCSeeds = true
+		}
+		if goTaintDirectSourceRe.MatchString(segText) {
+			pkgHasSeeds = true
+		}
 	}
 
 	// Fixpoint over call edges: tainted arguments taint callee parameters.
@@ -564,7 +576,7 @@ func (r TaintRule) checkPackage(blocks []rulekit.SourceBlock) []rulekit.Finding 
 			segText := codes[fn.blockIdx][fn.seg.start:fn.seg.end]
 			tainted := initialTaint(seeds[i], fn, paramTaint)
 			propagateTaint(segText, tainted)
-			for _, e := range callParamEdges(segText, sigs, tainted, goManifestFileGateRe.MatchString(segText)) {
+			for _, e := range callParamEdges(segText, sigs, tainted, goManifestFileGateRe.MatchString(segText), pkgHasSeeds) {
 				set := paramTaint[e.callee]
 				if set == nil {
 					set = make(map[string]bool)
@@ -642,7 +654,7 @@ func (r TaintRule) checkPackage(blocks []rulekit.SourceBlock) []rulekit.Finding 
 				}
 			}
 			inferredOnly := fnInferred && scopeTainted && !direct
-			fieldPath := !direct && !scopeTainted && goSelectorPathRe.MatchString(scope)
+			fieldPath := pkgHasSeeds && !direct && !scopeTainted && goSelectorPathRe.MatchString(scope)
 			if !direct && !scopeTainted && !fieldPath {
 				continue
 			}
@@ -659,7 +671,7 @@ func (r TaintRule) checkPackage(blocks []rulekit.SourceBlock) []rulekit.Finding 
 				kind = "outbound request"
 			}
 			via := "request-derived value"
-			if rpcPkg && !direct {
+			if pkgHasRPCSeeds && scopeTainted && !direct {
 				via = "plugin RPC input"
 			} else if scopeTainted && !direct {
 				via = "variable assigned from request input"

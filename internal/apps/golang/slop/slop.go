@@ -21,6 +21,9 @@ func Rules() []protocol.RuleInfo {
 
 // Analyze runs Go AST slop detectors on a single parsed file.
 func Analyze(fset *token.FileSet, file *ast.File, filePath string, getLine func(int) string, lineAllowed func(int) bool) []protocol.Finding {
+	if strings.HasSuffix(filePath, "_test.go") {
+		return nil
+	}
 	var out []protocol.Finding
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
@@ -128,11 +131,42 @@ func checkDeepNesting(fset *token.FileSet, stmts *ast.BlockStmt, filePath string
 	return out
 }
 
+func ifInitVarsUsedInElse(init ast.Stmt, elseNode ast.Stmt) bool {
+	assign, ok := init.(*ast.AssignStmt)
+	if !ok || assign.Tok != token.DEFINE {
+		return false
+	}
+	declared := make(map[string]bool)
+	for _, lhs := range assign.Lhs {
+		if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
+			declared[id.Name] = true
+		}
+	}
+	if len(declared) == 0 {
+		return false
+	}
+	used := false
+	ast.Inspect(elseNode, func(n ast.Node) bool {
+		if used {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok && declared[id.Name] {
+			used = true
+			return false
+		}
+		return true
+	})
+	return used
+}
+
 func checkElseAfterReturn(fset *token.FileSet, body *ast.BlockStmt, filePath string, getLine func(int) string, lineAllowed func(int) bool) []protocol.Finding {
 	var out []protocol.Finding
 	ast.Inspect(body, func(n ast.Node) bool {
 		ifStmt, ok := n.(*ast.IfStmt)
 		if !ok || ifStmt.Else == nil || len(ifStmt.Body.List) == 0 {
+			return true
+		}
+		if ifStmt.Init != nil && ifInitVarsUsedInElse(ifStmt.Init, ifStmt.Else) {
 			return true
 		}
 		last := ifStmt.Body.List[len(ifStmt.Body.List)-1]

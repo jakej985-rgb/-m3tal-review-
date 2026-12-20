@@ -111,7 +111,8 @@ func htmlScriptRegions(content string) []EmbeddedRegion {
 			break
 		}
 		bodyEnd := bodyStart + relClose
-		if bodyEnd > bodyStart {
+		attrs := lower[afterName : afterName+relTagEnd]
+		if bodyEnd > bodyStart && isInlineJavaScriptTag(attrs, content[bodyStart:bodyEnd]) {
 			regions = append(regions, newEmbeddedRegion(content, bodyStart, bodyEnd, "javascript", "HTML inline script body"))
 		}
 		relCloseEnd := strings.IndexByte(content[bodyEnd:], '>')
@@ -121,6 +122,42 @@ func htmlScriptRegions(content string) []EmbeddedRegion {
 		pos = bodyEnd + relCloseEnd + 1
 	}
 	return regions
+}
+
+func isInlineJavaScriptTag(lowerAttrs, body string) bool {
+	if strings.Contains(lowerAttrs, "src=") && strings.TrimSpace(body) == "" {
+		return false
+	}
+	idx := strings.Index(lowerAttrs, "type=")
+	if idx < 0 {
+		return true
+	}
+	rest := strings.TrimLeft(lowerAttrs[idx+len("type="):], " \t\r\n")
+	if rest == "" {
+		return true
+	}
+	var val string
+	if rest[0] == '"' || rest[0] == '\'' {
+		q := rest[0]
+		end := strings.IndexByte(rest[1:], q)
+		if end >= 0 {
+			val = rest[1 : 1+end]
+		}
+	} else {
+		end := strings.IndexAny(rest, " \t\r\n/>")
+		if end >= 0 {
+			val = rest[:end]
+		} else {
+			val = rest
+		}
+	}
+	val = strings.TrimSpace(strings.SplitN(val, ";", 2)[0])
+	switch val {
+	case "", "module", "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript", "javascript":
+		return true
+	default:
+		return false
+	}
 }
 
 type workflowLine struct {

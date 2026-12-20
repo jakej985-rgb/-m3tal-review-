@@ -73,7 +73,7 @@ func (App) Run(in protocol.Input) protocol.Output {
 		}
 		lines := strings.Split(f.Content, "\n")
 		isTest := strings.HasSuffix(f.Path, "_test.dart") || strings.Contains(strings.ReplaceAll(f.Path, "\\", "/"), "/test/")
-		findings = append(findings, bug.Analyze(f.Path, lines, allowed)...)
+		findings = append(findings, bug.Analyze(f.Path, lines, allowed, isTest)...)
 		findings = append(findings, security.Analyze(f.Path, lines, allowed, isTest)...)
 		findings = append(findings, slop.Analyze(f.Path, lines, allowed, isTest)...)
 	}

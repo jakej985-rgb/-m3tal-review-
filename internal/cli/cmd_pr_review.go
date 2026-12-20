@@ -261,6 +261,9 @@ func runPRReview(args []string) error {
 
 	// Run deterministic rule checks
 	rules := defaultRulesWithOptions(repositoryRoot, false)
+	if !usedRemoteDiff {
+		rules = workingTreeRules(rules)
+	}
 	engine := review.NewEngine(rules...)
 	findings := dedupeAppAndLegacyFindings(engine.Run(diff), appFindings)
 
@@ -286,7 +289,8 @@ func runPRReview(args []string) error {
 		semanticRan = !semanticIncomplete
 	}
 
-	findings = review.ApplyFindingFilters(diff, findings, repositoryRoot, baseRef != "")
+	findings = review.ApplyFindingFilters(diff, findings, repositoryRoot, baseRef != "" && !usedRemoteDiff)
+	findings = review.GroupFindings(findings)
 
 	// Generate AI-like PR Review
 	formatOpts := prreview.FormatOptions{

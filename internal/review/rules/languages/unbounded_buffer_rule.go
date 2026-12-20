@@ -67,7 +67,7 @@ func (r UnboundedBufferRule) CheckContext(ctx context.Context, diff string) []ru
 			}
 
 			if chunkAccumulatorRe.MatchString(trimmed) {
-				if block.AddedLines[lineNum] || r.WorkingTree || len(block.AddedLines) > 0 {
+				if rulekit.LineReportableInDiff(block, lineNum, r.WorkingTree) {
 					key := block.File + ":" + strconv.Itoa(lineNum)
 					if !seen[key] {
 						seen[key] = true

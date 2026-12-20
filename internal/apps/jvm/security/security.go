@@ -23,26 +23,36 @@ func Rules() []protocol.RuleInfo {
 
 // Analyze runs JVM security detectors.
 func Analyze(filePath, content string, lines []string, allowed func(int) bool) []protocol.Finding {
+	_ = content
+	masked := make([]string, len(lines))
+	inBlock := false
+	hasFilter := false
+	for i, raw := range lines {
+		var code string
+		code, inBlock = maskJVMLine(raw, inBlock)
+		masked[i] = code
+		if strings.Contains(code, "ObjectInputFilter") {
+			hasFilter = true
+		}
+	}
+
 	var out []protocol.Finding
-	hasFilter := strings.Contains(content, "ObjectInputFilter")
 	deserLine, deserEvidence := 0, ""
 	readLine, readEvidence := 0, ""
 	for i, raw := range lines {
 		lineNum := i + 1
-		if !allowed(lineNum) {
-			continue
-		}
+		code := masked[i]
 		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
+		if strings.TrimSpace(code) == "" {
 			continue
 		}
-		if reDeser.MatchString(raw) && !hasFilter && deserLine == 0 {
+		if reDeser.MatchString(code) && !hasFilter && deserLine == 0 {
 			deserLine, deserEvidence = lineNum, trimmed
 		}
-		if readObject.MatchString(raw) && readLine == 0 {
+		if readObject.MatchString(code) && readLine == 0 && (allowed(lineNum) || deserLine != 0) {
 			readLine, readEvidence = lineNum, trimmed
 		}
-		if reExec.MatchString(raw) {
+		if allowed(lineNum) && reExec.MatchString(code) {
 			out = append(out, protocol.Finding{
 				Rule: "jvm/security/command-injection", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Confidence: protocol.ConfidenceMedium,
 				File: filePath, Line: lineNum, Message: "Runtime.getRuntime().exec() risks OS command injection",
@@ -61,7 +71,7 @@ func Analyze(filePath, content string, lines []string, allowed func(int) bool) [
 	if readLine != 0 {
 		line, evidence = readLine, readEvidence
 	}
-	if line != 0 {
+	if line != 0 && allowed(line) {
 		out = append(out, protocol.Finding{
 			Rule: "jvm/security/insecure-deserialization", Category: protocol.CategorySecurity, Severity: protocol.SeverityCritical, Confidence: protocol.ConfidenceHigh,
 			File: filePath, Line: line, Message: "Unsafe Java deserialization without ObjectInputFilter",
@@ -69,4 +79,50 @@ func Analyze(filePath, content string, lines []string, allowed func(int) bool) [
 		})
 	}
 	return out
+}
+
+func maskJVMLine(raw string, inBlock bool) (string, bool) {
+	b := []byte(raw)
+	var quote byte
+	for i := 0; i < len(b); i++ {
+		if inBlock {
+			if i+1 < len(b) && b[i] == '*' && b[i+1] == '/' {
+				b[i], b[i+1] = ' ', ' '
+				i++
+				inBlock = false
+			} else {
+				b[i] = ' '
+			}
+			continue
+		}
+		if quote != 0 {
+			if b[i] == '\\' && i+1 < len(b) {
+				b[i], b[i+1] = ' ', ' '
+				i++
+				continue
+			}
+			if b[i] == quote {
+				quote = 0
+			} else {
+				b[i] = ' '
+			}
+			continue
+		}
+		if i+1 < len(b) && b[i] == '/' && b[i+1] == '/' {
+			for j := i; j < len(b); j++ {
+				b[j] = ' '
+			}
+			break
+		}
+		if i+1 < len(b) && b[i] == '/' && b[i+1] == '*' {
+			b[i], b[i+1] = ' ', ' '
+			i++
+			inBlock = true
+			continue
+		}
+		if b[i] == '"' || b[i] == '\'' {
+			quote = b[i]
+		}
+	}
+	return string(b), inBlock
 }

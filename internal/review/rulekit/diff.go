@@ -59,21 +59,39 @@ func hunkCount(s string) int {
 func unquoteDiffPath(s string) string {
 	trimmed := strings.TrimRight(s, "\t\r\n ")
 	trimmed = strings.TrimSpace(trimmed)
-	if unquoted, err := strconv.Unquote(trimmed); err == nil {
-		return unquoted
+	if strings.HasPrefix(trimmed, "\"") {
+		if unquoted, err := strconv.Unquote(trimmed); err == nil {
+			return unquoted
+		}
+		// Handle quoted header followed by a tab-separated timestamp: `"b/foo.go"\t2026-...`
+		if tab := strings.IndexByte(trimmed, '\t'); tab > 0 {
+			if unquoted, err := strconv.Unquote(strings.TrimSpace(trimmed[:tab])); err == nil {
+				return unquoted
+			}
+		}
+		return strings.Trim(trimmed, "\"")
 	}
-	return strings.Trim(trimmed, "\"")
+	if tab := strings.IndexByte(trimmed, '\t'); tab >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:tab])
+	}
+	return trimmed
 }
 
 func parseGitDiffHeaderPaths(line string) (string, string) {
-	rest := strings.TrimPrefix(line, "diff --git ")
+	rest := strings.TrimRight(strings.TrimPrefix(line, "diff --git "), "\r\n")
 	var oldPart, newPart string
 
 	if strings.HasPrefix(rest, "\"") {
 		if idx := strings.Index(rest, "\" \"b/"); idx != -1 {
 			oldPart = rest[:idx+1]
 			newPart = rest[idx+2:]
+		} else if idx := strings.Index(rest, "\" b/"); idx != -1 {
+			oldPart = rest[:idx+1]
+			newPart = rest[idx+2:]
 		}
+	} else if idx := strings.Index(rest, " \"b/"); idx != -1 {
+		oldPart = rest[:idx]
+		newPart = rest[idx+1:]
 	}
 	if oldPart == "" && newPart == "" {
 		searchFrom := 0
@@ -168,6 +186,7 @@ func parseDiff(diff string) []FileDiff {
 			line = diff[lineStart : lineStart+newlineIdx]
 			lineStart += newlineIdx + 1
 		}
+		line = strings.TrimSuffix(line, "\r")
 
 		if strings.HasPrefix(line, "diff --git ") {
 			finish()
@@ -265,6 +284,22 @@ func parseDiff(diff string) []FileDiff {
 					OldLineNumber: oldLine,
 					NewLineNumber: currentLine,
 					Content:       content,
+				})
+				oldLine++
+				currentLine++
+				oldRemaining--
+				newRemaining--
+			case line == "" && oldRemaining > 0 && newRemaining > 0:
+				// Space-stripped blank context line inside an active hunk.
+				if current.ContextText == nil {
+					current.ContextText = make(map[int]string)
+				}
+				current.ContextText[currentLine] = ""
+				current.Lines = append(current.Lines, DiffLine{
+					Type:          " ",
+					OldLineNumber: oldLine,
+					NewLineNumber: currentLine,
+					Content:       "",
 				})
 				oldLine++
 				currentLine++

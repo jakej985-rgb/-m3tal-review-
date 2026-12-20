@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/jakej985-rgb/m3tal-review/protocol"
 )
+
+var reBanditCode = regexp.MustCompile(`^S[0-9]+$`)
 
 type ruffDiagnostic struct {
 	Code     string `json:"code"`
@@ -78,7 +81,7 @@ func analyzeWithRuff(filePath, content string, allowed func(int) bool) ([]protoc
 		ruleID := "py/bug/ruff-diagnostic"
 		cat := protocol.CategoryBug
 		sev := protocol.SeverityMedium
-		if strings.HasPrefix(d.Code, "S") {
+		if reBanditCode.MatchString(d.Code) {
 			ruleID = "py/security/ruff-security"
 			cat = protocol.CategorySecurity
 			sev = protocol.SeverityHigh

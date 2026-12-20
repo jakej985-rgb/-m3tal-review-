@@ -35,7 +35,7 @@ func Analyze(fset *token.FileSet, file *ast.File, filePath string, getLine func(
 	}
 	var out []protocol.Finding
 	ast.Inspect(file, func(n ast.Node) bool {
-		if ifStmt, ok := n.(*ast.IfStmt); ok && len(ifStmt.Body.List) == 0 {
+		if ifStmt, ok := n.(*ast.IfStmt); ok && len(ifStmt.Body.List) == 0 && !blockHasComment(file, ifStmt.Body) {
 			line := fset.Position(ifStmt.Pos()).Line
 			if lineAllowed(line) {
 				out = append(out, protocol.Finding{
@@ -147,23 +147,135 @@ func checkWaitGroupInGo(fset *token.FileSet, body *ast.BlockStmt, filePath strin
 	return out
 }
 
-func checkUncheckedTypeAssert(fset *token.FileSet, body *ast.BlockStmt, filePath string, getLine func(int) string, lineAllowed func(int) bool) []protocol.Finding {
-	var out []protocol.Finding
-	ast.Inspect(body, func(n ast.Node) bool {
-		switch node := n.(type) {
-		case *ast.TypeSwitchStmt:
-			return false
-		case *ast.AssignStmt:
-			if len(node.Lhs) == 2 && len(node.Rhs) == 1 {
-				if _, ok := node.Rhs[0].(*ast.TypeAssertExpr); ok {
-					return false
+func blockHasComment(file *ast.File, blk *ast.BlockStmt) bool {
+	if file == nil || blk == nil || !blk.Lbrace.IsValid() || !blk.Rbrace.IsValid() {
+		return false
+	}
+	for _, cg := range file.Comments {
+		if cg.Pos() > blk.Lbrace && cg.End() <= blk.Rbrace {
+			return true
+		}
+	}
+	return false
+}
+
+func unwrapParens(e ast.Expr) ast.Expr {
+	for {
+		p, ok := e.(*ast.ParenExpr)
+		if !ok {
+			return e
+		}
+		e = p.X
+	}
+}
+
+func formatSimpleExpr(e ast.Expr) string {
+	e = unwrapParens(e)
+	switch x := e.(type) {
+	case *ast.Ident:
+		return x.Name
+	case *ast.SelectorExpr:
+		if base := formatSimpleExpr(x.X); base != "" {
+			return base + "." + x.Sel.Name
+		}
+	case *ast.IndexExpr:
+		if base := formatSimpleExpr(x.X); base != "" {
+			if idx, ok := x.Index.(*ast.BasicLit); ok {
+				return base + "[" + idx.Value + "]"
+			}
+			if idx := formatSimpleExpr(x.Index); idx != "" {
+				return base + "[" + idx + "]"
+			}
+		}
+	}
+	return ""
+}
+
+func collectPredicateGuardedExprs(cond ast.Expr, out map[string]bool) {
+	switch c := unwrapParens(cond).(type) {
+	case *ast.BinaryExpr:
+		if c.Op == token.LAND {
+			collectPredicateGuardedExprs(c.X, out)
+			collectPredicateGuardedExprs(c.Y, out)
+		}
+	case *ast.CallExpr:
+		fnName := ""
+		switch fn := c.Fun.(type) {
+		case *ast.Ident:
+			fnName = fn.Name
+		case *ast.SelectorExpr:
+			fnName = fn.Sel.Name
+		}
+		lower := strings.ToLower(fnName)
+		if strings.HasPrefix(lower, "is") || strings.HasPrefix(lower, "has") || strings.HasPrefix(lower, "can") {
+			for _, arg := range c.Args {
+				if key := formatSimpleExpr(arg); key != "" {
+					out[key] = true
 				}
 			}
-		case *ast.TypeAssertExpr:
-			if node.Type == nil {
+		}
+	}
+}
+
+func checkUncheckedTypeAssert(fset *token.FileSet, body *ast.BlockStmt, filePath string, getLine func(int) string, lineAllowed func(int) bool) []protocol.Finding {
+	var out []protocol.Finding
+	safeAsserts := make(map[*ast.TypeAssertExpr]bool)
+	guardedInBody := make(map[*ast.BlockStmt]map[string]bool)
+
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.AssignStmt:
+			if len(node.Lhs) == 2 && len(node.Rhs) == 1 {
+				if ta, ok := unwrapParens(node.Rhs[0]).(*ast.TypeAssertExpr); ok {
+					safeAsserts[ta] = true
+				}
+			}
+		case *ast.ValueSpec:
+			if len(node.Names) == 2 && len(node.Values) == 1 {
+				if ta, ok := unwrapParens(node.Values[0]).(*ast.TypeAssertExpr); ok {
+					safeAsserts[ta] = true
+				}
+			}
+		case *ast.IfStmt:
+			if node.Body != nil {
+				g := make(map[string]bool)
+				collectPredicateGuardedExprs(node.Cond, g)
+				if len(g) > 0 {
+					guardedInBody[node.Body] = g
+				}
+			}
+		}
+		return true
+	})
+
+	var blockStack []*ast.BlockStmt
+	isPredicateGuarded := func(e ast.Expr) bool {
+		key := formatSimpleExpr(e)
+		if key == "" {
+			return false
+		}
+		for _, blk := range blockStack {
+			if g := guardedInBody[blk]; g != nil && g[key] {
 				return true
 			}
-			line := fset.Position(node.Pos()).Line
+		}
+		return false
+	}
+
+	var walk func(ast.Node)
+	walk = func(n ast.Node) {
+		if n == nil {
+			return
+		}
+		if _, isTypeSwitch := n.(*ast.TypeSwitchStmt); isTypeSwitch {
+			return
+		}
+		if blk, ok := n.(*ast.BlockStmt); ok {
+			blockStack = append(blockStack, blk)
+			defer func() { blockStack = blockStack[:len(blockStack)-1] }()
+		}
+		if ta, ok := n.(*ast.TypeAssertExpr); ok && ta.Type != nil && !safeAsserts[ta] && !isPredicateGuarded(ta.X) {
+			line := fset.Position(ta.Pos()).Line
 			if lineAllowed(line) {
 				out = append(out, protocol.Finding{
 					Rule:        "go/bug/unchecked-type-assert",
@@ -178,8 +290,15 @@ func checkUncheckedTypeAssert(fset *token.FileSet, body *ast.BlockStmt, filePath
 				})
 			}
 		}
-		return true
-	})
+		ast.Inspect(n, func(child ast.Node) bool {
+			if child == nil || child == n {
+				return true
+			}
+			walk(child)
+			return false
+		})
+	}
+	walk(body)
 	return out
 }
 

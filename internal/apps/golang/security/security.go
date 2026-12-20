@@ -128,7 +128,7 @@ func Analyze(fset *token.FileSet, file *ast.File, filePath string, getLine func(
 					sqlArgIdx = 1
 				}
 				if sqlArgIdx >= 0 && len(node.Args) > sqlArgIdx {
-					if bin, ok := node.Args[sqlArgIdx].(*ast.BinaryExpr); ok && bin.Op == token.ADD {
+					if bin, ok := node.Args[sqlArgIdx].(*ast.BinaryExpr); ok && bin.Op == token.ADD && !isStaticStringExpr(bin) {
 						out = append(out, protocol.Finding{
 							Rule:        "go/security/sql-string-concat",
 							Category:    protocol.CategorySecurity,
@@ -152,4 +152,17 @@ func Analyze(fset *token.FileSet, file *ast.File, filePath string, getLine func(
 func isStringLit(e ast.Expr) bool {
 	lit, ok := e.(*ast.BasicLit)
 	return ok && lit.Kind == token.STRING
+}
+
+func isStaticStringExpr(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		return x.Kind == token.STRING
+	case *ast.ParenExpr:
+		return isStaticStringExpr(x.X)
+	case *ast.BinaryExpr:
+		return x.Op == token.ADD && isStaticStringExpr(x.X) && isStaticStringExpr(x.Y)
+	default:
+		return false
+	}
 }

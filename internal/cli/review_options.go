@@ -2,7 +2,9 @@ package cli
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -324,11 +326,11 @@ func parseReviewOptions(args []string) (reviewOptions, error) {
 	if len(options.Only) == 0 {
 		switch options.Profile {
 		case "security":
-			options.Only = []string{"hardcoded-credential", "exposed-secret", "secret-file", "secret-material", "ssrf", "dns-rebinding-ssrf", "negative-amount-bypass", "idor-unverified-access", "filepath-containment-bypass", "command-injection", "open-redirect", "template-injection", "prototype-pollution", "archive-extraction", "xxe", "injection-other", "unsafe-code", "jwt-misuse", "hardcoded-session-secret", "tls-verification", "weak-crypto-params", "timing-unsafe-compare", "insecure-randomness", "insecure-permissions", "cors-misconfig", "cookie-flags", "web-storage-secrets", "postmessage-origin", "xss-extra-sinks", "deserialization-gadgets", "weak-encoding-crypto", "websocket-origin", "path-traversal", "weak-cryptography", "unsafe-deserialization", "dangerous-eval", "cross-site-scripting", "sql-injection", "risky-shell-execution", "world-writable-file-mode", "insecure-tls-verification", "review-risk", "query-token-exposure", "plaintext-secret-storage", "actions-credential-url", "privileged-service-execution", "shell-script-safety", "credential-file-permissions", "default-http-client", "android-manifest", "request-taint"}
+			options.Only = []string{"*/security/*", "hardcoded-credential", "exposed-secret", "secret-file", "secret-material", "ssrf", "dns-rebinding-ssrf", "negative-amount-bypass", "idor-unverified-access", "filepath-containment-bypass", "command-injection", "open-redirect", "template-injection", "prototype-pollution", "archive-extraction", "xxe", "injection-other", "unsafe-code", "jwt-misuse", "hardcoded-session-secret", "tls-verification", "weak-crypto-params", "timing-unsafe-compare", "insecure-randomness", "insecure-permissions", "cors-misconfig", "cookie-flags", "web-storage-secrets", "postmessage-origin", "xss-extra-sinks", "deserialization-gadgets", "weak-encoding-crypto", "websocket-origin", "path-traversal", "weak-cryptography", "unsafe-deserialization", "dangerous-eval", "cross-site-scripting", "sql-injection", "risky-shell-execution", "world-writable-file-mode", "insecure-tls-verification", "review-risk", "query-token-exposure", "plaintext-secret-storage", "actions-credential-url", "privileged-service-execution", "shell-script-safety", "credential-file-permissions", "default-http-client", "android-manifest", "request-taint"}
 		case "slop":
-			options.Only = []string{"code-slop"}
+			options.Only = []string{"code-slop", "*/slop/*"}
 		case "ci":
-			options.Only = []string{"unpinned-action", "pull-request-target", "actions-script-injection", "pipe-to-shell", "unpinned-image", "ci-secret-exposure", "container-privilege", "dockerfile-remote-add", "dockerfile-user", "secret-file", "secret-material", "actions-credential-url", "workflow-force-push"}
+			options.Only = []string{"unpinned-action", "pull-request-target", "actions-script-injection", "pipe-to-shell", "unpinned-image", "ci-secret-exposure", "container-privilege", "dockerfile-remote-add", "dockerfile-user", "secret-file", "secret-material", "actions-credential-url", "workflow-force-push", "shell/security/actions-unpinned-uses", "shell/security/actions-write-all", "shell/security/pipe-to-shell", "repo/security/docker-root-user", "repo/security/docker-remote-add", "repo/security/docker-latest-tag", "repo/security/gha-script-injection", "repo/security/gha-missing-permissions", "repo/bug/gha-secrets-in-if", "repo/security/k8s-privileged", "repo/security/hardcoded-secret", "repo/security/env-secret-committed"}
 		}
 	}
 	return options, nil
@@ -373,138 +375,40 @@ func filterRules(rules []review.Rule, only, skip []string) []review.Rule {
 	if len(only) == 0 && len(skip) == 0 {
 		return rules
 	}
-	onlySet := make(map[string]bool, len(only))
-	for _, name := range only {
-		onlySet[name] = true
-	}
-	skipSet := make(map[string]bool, len(skip))
-	for _, name := range skip {
-		skipSet[name] = true
-	}
 	var out []review.Rule
 	for _, rule := range rules {
-		name := rule.Name()
-		if len(onlySet) > 0 && !onlySet[name] {
-			continue
+		if ruleAllowed(only, skip, rule.Name()) {
+			out = append(out, rule)
 		}
-		if skipSet[name] {
-			continue
-		}
-		out = append(out, rule)
 	}
 	return out
 }
 
 // workingTreeRules returns rules configured to read the working tree instead
-// of the git index (used by audit and review --base).
+// of the git index (used by audit, review --base, and review --unstaged).
 func workingTreeRules(rules []review.Rule) []review.Rule {
 	for i, rule := range rules {
+		if rule == nil {
+			continue
+		}
 		if aware, ok := rule.(review.WorkingTreeAware); ok {
 			aware.EnableWorkingTree()
 			continue
 		}
-		switch typed := rule.(type) {
-		case review.TodoRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.RiskRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.PolicyRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.SlopRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.SecurityRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.ShellRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.TLSRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.PermissionsRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.DebugRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.SecretRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.EntropyRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.TraversalRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.CryptoRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.DeserializationRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.EvalRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.XSSRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.SQLiRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.TaintRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.ScopeDefaultRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.PluginTrustRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.PrivilegedExecRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.ProcessKillRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.CredentialQueryRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.CleartextTransportRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.UnauthenticatedRouteRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.ResolvedPathRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.ClientTimeoutRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case review.AsyncGapRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case *review.AsyncGapRule:
-			typed.WorkingTree = true
-		case review.DeactivatedContextRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case *review.DeactivatedContextRule:
-			typed.WorkingTree = true
-		case review.WatchOutsideBuildRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case *review.WatchOutsideBuildRule:
-			typed.WorkingTree = true
-		case review.LifecycleSetStateRule:
-			typed.WorkingTree = true
-			rules[i] = typed
-		case *review.LifecycleSetStateRule:
-			typed.WorkingTree = true
+		rv := reflect.ValueOf(rule)
+		if rv.Kind() == reflect.Struct {
+			if f := rv.FieldByName("WorkingTree"); f.IsValid() && f.Kind() == reflect.Bool {
+				cp := reflect.New(rv.Type()).Elem()
+				cp.Set(rv)
+				cp.FieldByName("WorkingTree").SetBool(true)
+				if updated, ok := cp.Interface().(review.Rule); ok {
+					rules[i] = updated
+				}
+			}
+		} else if rv.Kind() == reflect.Pointer && !rv.IsNil() && rv.Elem().Kind() == reflect.Struct {
+			if f := rv.Elem().FieldByName("WorkingTree"); f.IsValid() && f.CanSet() && f.Kind() == reflect.Bool {
+				f.SetBool(true)
+			}
 		}
 	}
 	return rules
@@ -578,10 +482,22 @@ func sortFindings(findings []review.Finding, sortBy string) []review.Finding {
 	return sorted
 }
 
+func rulePatternMatches(pattern, ruleName string) bool {
+	if pattern == ruleName {
+		return true
+	}
+	if strings.ContainsAny(pattern, "*?[") {
+		if ok, err := path.Match(pattern, ruleName); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
 // ruleAllowed reports whether ruleName survives --only/--skip filters.
 func ruleAllowed(only, skip []string, ruleName string) bool {
 	for _, s := range skip {
-		if s == ruleName {
+		if rulePatternMatches(s, ruleName) {
 			return false
 		}
 	}
@@ -589,7 +505,7 @@ func ruleAllowed(only, skip []string, ruleName string) bool {
 		return true
 	}
 	for _, s := range only {
-		if s == ruleName {
+		if rulePatternMatches(s, ruleName) {
 			return true
 		}
 	}

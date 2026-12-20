@@ -14,17 +14,30 @@ func (v *slopInspector) checkResourceClose(fn *ast.FuncDecl) {
 		return
 	}
 	var respVars, rowsVars, fileVars []string
+	returnedIdents := make(map[string]bool)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
+		case *ast.ReturnStmt:
+			for _, res := range node.Results {
+				if id, ok := res.(*ast.Ident); ok && id.Name != "_" {
+					returnedIdents[id.Name] = true
+				}
+			}
 		case *ast.AssignStmt:
+			// Go resource-opening calls (http.Get/Do, db.Query, os.Open/Create) all
+			// return `(resource, error)` when multi-valued on a single call RHS.
+			multiReturn := len(node.Rhs) == 1 && len(node.Lhs) >= 2
 			for i, e := range node.Rhs {
 				call, ok := e.(*ast.CallExpr)
 				if !ok || i >= len(node.Lhs) {
 					continue
 				}
+				if !multiReturn {
+					continue
+				}
 				name := callName(call)
 				lhs, ok := node.Lhs[i].(*ast.Ident)
-				if !ok {
+				if !ok || lhs.Name == "_" {
 					continue
 				}
 				switch {
@@ -54,17 +67,17 @@ func (v *slopInspector) checkResourceClose(fn *ast.FuncDecl) {
 		return true
 	})
 	for _, name := range respVars {
-		if !closedIdents[name] && !closedIdents[name+".Body"] {
+		if !returnedIdents[name] && !closedIdents[name] && !closedIdents[name+".Body"] {
 			v.addFindingPos(fn.Pos(), "HTTP response body is never closed", "Defer resp.Body.Close() immediately after checking the error.")
 		}
 	}
 	for _, name := range rowsVars {
-		if !closedIdents[name] {
+		if !returnedIdents[name] && !closedIdents[name] {
 			v.addFindingPos(fn.Pos(), "sql.Rows is never closed", "Defer rows.Close() after checking the error.")
 		}
 	}
 	for _, name := range fileVars {
-		if !closedIdents[name] {
+		if !returnedIdents[name] && !closedIdents[name] {
 			v.addFindingPos(fn.Pos(), "Opened file is never closed", "Defer file.Close() or use a helper that closes it.")
 		}
 	}
@@ -201,9 +214,14 @@ func isHTTPDoCall(name string) bool {
 	if i < 0 {
 		return false
 	}
-	switch name[i+1:] {
-	case "Get", "Post", "PostForm", "Head", "Do":
-		return true
+	recv := strings.ToLower(name[:i])
+	method := name[i+1:]
+	if method == "Do" {
+		return recv == "http" || strings.Contains(recv, "client") || recv == "c" || recv == "hc"
+	}
+	switch method {
+	case "Get", "Post", "PostForm", "Head":
+		return recv == "http" || strings.Contains(recv, "client")
 	}
 	return false
 }
@@ -213,8 +231,9 @@ func isSQLRowsCall(name string) bool {
 	if i < 0 {
 		return false
 	}
+	// Note: QueryRow / QueryRowContext return *sql.Row, which has no Close() method.
 	switch name[i+1:] {
-	case "Query", "QueryRow", "QueryContext", "QueryRowContext":
+	case "Query", "QueryContext":
 		return true
 	}
 	return false
@@ -225,6 +244,9 @@ func isFileOpenCall(name string) bool {
 	if i < 0 {
 		return false
 	}
+	if name[:i] != "os" {
+		return false
+	}
 	switch name[i+1:] {
 	case "Open", "Create", "OpenFile", "CreateTemp":
 		return true
@@ -232,7 +254,80 @@ func isFileOpenCall(name string) bool {
 	return false
 }
 
-// checkStringConcatLoop reports `s += ...` inside a for/range loop.
+func exprLooksLikeString(e ast.Expr, stringVars map[string]bool) bool {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		return x.Kind == token.STRING
+	case *ast.Ident:
+		return stringVars[x.Name]
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			return exprLooksLikeString(x.X, stringVars) || exprLooksLikeString(x.Y, stringVars)
+		}
+	case *ast.CallExpr:
+		if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "string" {
+			return true
+		}
+		cn := callName(x)
+		if strings.HasPrefix(cn, "fmt.Sprint") || strings.HasPrefix(cn, "strings.") ||
+			strings.HasPrefix(cn, "strconv.Format") || strings.HasPrefix(cn, "strconv.Itoa") ||
+			strings.HasPrefix(cn, "strconv.Quote") || strings.HasPrefix(cn, "filepath.") {
+			return true
+		}
+	case *ast.ParenExpr:
+		return exprLooksLikeString(x.X, stringVars)
+	}
+	return false
+}
+
+// collectStringVars identifies local/file variables initialized with string
+// expressions or `var s string` so integer `sum += n` loops are not flagged.
+func (v *slopInspector) collectStringVars() map[string]bool {
+	stringVars := make(map[string]bool)
+	var root ast.Node
+	if len(v.stack) > 0 {
+		root = v.stack[0]
+	} else if fn := v.enclosingFuncDecl(); fn != nil {
+		root = fn
+	}
+	if root == nil {
+		return stringVars
+	}
+	ast.Inspect(root, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.ValueSpec:
+			isStrType := false
+			if id, ok := node.Type.(*ast.Ident); ok && id.Name == "string" {
+				isStrType = true
+			}
+			for i, name := range node.Names {
+				if isStrType || (i < len(node.Values) && exprLooksLikeString(node.Values[i], stringVars)) {
+					stringVars[name.Name] = true
+				}
+			}
+		case *ast.Field:
+			if id, ok := node.Type.(*ast.Ident); ok && id.Name == "string" {
+				for _, name := range node.Names {
+					stringVars[name.Name] = true
+				}
+			}
+		case *ast.AssignStmt:
+			if node.Tok == token.DEFINE || node.Tok == token.ASSIGN {
+				for i, rhs := range node.Rhs {
+					if i < len(node.Lhs) {
+						if id, ok := node.Lhs[i].(*ast.Ident); ok && exprLooksLikeString(rhs, stringVars) {
+							stringVars[id.Name] = true
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	return stringVars
+}
+
+// checkStringConcatLoop reports `s += ...` inside a for/range loop when s/RHS is a string.
 func (v *slopInspector) checkStringConcatLoop(stmt ast.Stmt) {
 	var body *ast.BlockStmt
 	switch s := stmt.(type) {
@@ -246,15 +341,18 @@ func (v *slopInspector) checkStringConcatLoop(stmt ast.Stmt) {
 	if body == nil {
 		return
 	}
+	stringVars := v.collectStringVars()
 	found := false
 	ast.Inspect(body, func(n ast.Node) bool {
 		if found {
 			return false
 		}
 		if as, ok := n.(*ast.AssignStmt); ok && as.Tok == token.ADD_ASSIGN {
-			if len(as.Lhs) > 0 {
-				if _, ok := as.Lhs[0].(*ast.Ident); ok {
-					found = true
+			if len(as.Lhs) > 0 && len(as.Rhs) > 0 {
+				if lhs, ok := as.Lhs[0].(*ast.Ident); ok {
+					if stringVars[lhs.Name] || exprLooksLikeString(as.Rhs[0], stringVars) {
+						found = true
+					}
 				}
 			}
 		}

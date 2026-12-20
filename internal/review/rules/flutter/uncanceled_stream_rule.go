@@ -72,7 +72,7 @@ func (r UncanceledStreamRule) CheckContext(ctx context.Context, diff string) []r
 				}
 
 				if !hasCanceled {
-					if block.AddedLines[lineNum] || r.WorkingTree || len(block.AddedLines) > 0 {
+					if rulekit.LineReportableInDiff(block, lineNum, r.WorkingTree) {
 						key := block.File + ":" + strconv.Itoa(lineNum)
 						if !seen[key] {
 							seen[key] = true

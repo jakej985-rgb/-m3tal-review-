@@ -11,7 +11,7 @@ import (
 var (
 	reSecret        = regexp.MustCompile(`(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk_live_[A-Za-z0-9]{16,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)`)
 	reEnvSecret     = regexp.MustCompile(`^\s*([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY|PRIVATE_KEY)[A-Z0-9_]*)\s*=\s*(.+?)\s*$`)
-	rePlaceholder   = regexp.MustCompile(`^(?i:changeme|example|placeholder|your[_-]|xxx+|\*+|<[^>]+>|\$\{[^}]+\}|""|'')$`)
+	rePlaceholder   = regexp.MustCompile(`^(?i:changeme|example|placeholder|your[_-].*|xxx+|\*+|<[^>]+>|\$\{[^}]+\}|""|'')$`)
 	rePublicCIDR    = regexp.MustCompile(`["']0\.0\.0\.0/0["']`)
 	reGHAScriptInj  = regexp.MustCompile(`\$\{\{\s*(?:github\.event\.(?:issue\.(?:title|body)|pull_request\.(?:title|body|head\.ref|head\.label)|comment\.body|review\.body|head_commit\.(?:message|author\.(?:name|email))|commits\[[0-9]+\]\.(?:message|author\.(?:name|email))|discussion\.(?:title|body)|workflow_run\.head_branch)|github\.head_ref|inputs\.[A-Za-z0-9_]+)\s*\}\}`)
 	reDockerFrom    = regexp.MustCompile(`(?i)^\s*FROM\s+(?:--platform=\S+\s+)?([^\s]+)(?:\s+AS\s+([^\s#]+))?`)
@@ -42,10 +42,10 @@ func isWorkflowFile(filePath string) bool {
 }
 
 func analyzeWorkflowLine(filePath, raw, trimmed string, lineNum int, allowed func(int) bool, hasPermissions *bool, inRunBlock *bool, runIndent *int) []protocol.Finding {
-	if strings.HasPrefix(trimmed, "permissions:") {
+	indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
+	if indent == 0 && strings.HasPrefix(trimmed, "permissions:") {
 		*hasPermissions = true
 	}
-	indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
 	if *inRunBlock && trimmed != "" && indent <= *runIndent && !strings.HasPrefix(trimmed, "#") {
 		*inRunBlock = false
 	}
@@ -103,7 +103,7 @@ func analyzeDockerLine(filePath, raw, trimmed string, lineNum int, stages map[st
 	var out []protocol.Finding
 	if m := reDockerFrom.FindStringSubmatch(raw); len(m) >= 2 {
 		img := m[1]
-		if !strings.EqualFold(img, "scratch") && !stages[strings.ToLower(img)] && !strings.Contains(img, "@sha256:") {
+		if !strings.HasPrefix(img, "$") && !strings.EqualFold(img, "scratch") && !stages[strings.ToLower(img)] && !strings.Contains(img, "@sha256:") {
 			if strings.HasSuffix(strings.ToLower(img), ":latest") || !strings.Contains(img, ":") {
 				out = append(out, protocol.Finding{
 					Rule: "repo/security/docker-latest-tag", Category: protocol.CategorySecurity, Severity: protocol.SeverityMedium, Confidence: protocol.ConfidenceHigh,
@@ -134,7 +134,12 @@ func analyzeDockerLine(filePath, raw, trimmed string, lineNum int, stages map[st
 func Analyze(filePath string, lines []string, allowed func(int) bool) []protocol.Finding {
 	var out []protocol.Finding
 	base := path.Base(filePath)
-	isEnv := strings.HasPrefix(base, ".env") && !strings.HasSuffix(base, ".example") && !strings.HasSuffix(base, ".sample")
+	isEnv := strings.HasPrefix(base, ".env") &&
+		!strings.HasSuffix(base, ".example") &&
+		!strings.HasSuffix(base, ".sample") &&
+		!strings.HasSuffix(base, ".template") &&
+		!strings.HasSuffix(base, ".dist") &&
+		!strings.HasSuffix(base, ".defaults")
 	isTF := strings.HasSuffix(filePath, ".tf") || strings.HasSuffix(filePath, ".tfvars")
 	isGHA := isWorkflowFile(filePath)
 	isDocker := base == "Dockerfile" || strings.HasPrefix(base, "Dockerfile.")
@@ -145,10 +150,15 @@ func Analyze(filePath string, lines []string, allowed func(int) bool) []protocol
 	runIndent := 0
 	firstContentLine := 0
 	dockerStages := make(map[string]bool)
+	inTFBlockComment := false
 
 	for i, raw := range lines {
 		lineNum := i + 1
 		trimmed := strings.TrimSpace(raw)
+		tfCode := raw
+		if isTF {
+			tfCode, inTFBlockComment = stripHCLComments(raw, inTFBlockComment)
+		}
 		if trimmed != "" && !strings.HasPrefix(trimmed, "#") && firstContentLine == 0 {
 			firstContentLine = lineNum
 		}
@@ -203,7 +213,7 @@ func Analyze(filePath string, lines []string, allowed func(int) bool) []protocol
 				}
 			}
 		}
-		if isTF && rePublicCIDR.MatchString(raw) {
+		if isTF && rePublicCIDR.MatchString(tfCode) {
 			out = append(out, protocol.Finding{
 				Rule: "repo/security/iac-public-cidr", Category: protocol.CategorySecurity, Severity: protocol.SeverityHigh, Confidence: protocol.ConfidenceMedium,
 				File: filePath, Line: lineNum, Message: "Unrestricted 0.0.0.0/0 CIDR block in Terraform configuration",
@@ -220,4 +230,47 @@ func Analyze(filePath string, lines []string, allowed func(int) bool) []protocol
 		})
 	}
 	return out
+}
+
+func stripHCLComments(raw string, inBlock bool) (string, bool) {
+	b := []byte(raw)
+	inStr := false
+	for i := 0; i < len(b); i++ {
+		if inBlock {
+			if i+1 < len(b) && b[i] == '*' && b[i+1] == '/' {
+				b[i], b[i+1] = ' ', ' '
+				i++
+				inBlock = false
+			} else {
+				b[i] = ' '
+			}
+			continue
+		}
+		if inStr {
+			if b[i] == '\\' && i+1 < len(b) {
+				i++
+				continue
+			}
+			if b[i] == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if b[i] == '"' {
+			inStr = true
+			continue
+		}
+		if b[i] == '#' || (i+1 < len(b) && b[i] == '/' && b[i+1] == '/') {
+			for j := i; j < len(b); j++ {
+				b[j] = ' '
+			}
+			break
+		}
+		if i+1 < len(b) && b[i] == '/' && b[i+1] == '*' {
+			b[i], b[i+1] = ' ', ' '
+			i++
+			inBlock = true
+		}
+	}
+	return string(b), inBlock
 }

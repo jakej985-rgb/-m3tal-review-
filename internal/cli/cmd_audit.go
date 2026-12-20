@@ -346,7 +346,7 @@ func runAuditCommand(commandArgs []string) error {
 	// findings, so it is skipped unless --with-slop or an explicit
 	// --only/--skip selection is given.
 	if !options.WithSlop && len(options.Only) == 0 {
-		options.Skip = append(options.Skip, "code-slop")
+		options.Skip = append(options.Skip, "code-slop", "*/slop/*")
 	}
 	workingDir, err := os.Getwd()
 	if err != nil {
@@ -384,7 +384,7 @@ func runAuditCommand(commandArgs []string) error {
 	}
 	var appRuns []review.AppRun
 	appIncomplete := false
-	if options.Apps && !options.NoApps {
+	if shouldRunAppsAudit(repositoryRoot, options) {
 		var appFindings []review.Finding
 		var appUnanalyzed []string
 		var appChecks []review.CheckResult
@@ -451,6 +451,8 @@ func runAuditCommand(commandArgs []string) error {
 		ToolPaths:             options.ToolPaths,
 		Baseline:              options.Baseline,
 		WriteBaseline:         options.WriteBaseline,
+		Only:                  options.Only,
+		Skip:                  options.Skip,
 		Include:               options.Include,
 		Exclude:               options.Exclude,
 		Format:                options.Format,
@@ -631,7 +633,7 @@ func analyzeWorkingTree(repositoryRoot string, options auditOptions, rules []rev
 	}
 	engine := cappedEngine(options.Jobs, fileRules...)
 	salt := ""
-	if options.Apps && !options.NoApps {
+	if shouldRunAppsAudit(repositoryRoot, options) {
 		salt = appCacheSalt(repositoryRoot, options.AppPaths)
 	}
 	cache := newAuditCacheWithSalt(repositoryRoot, fileRules, salt, true)

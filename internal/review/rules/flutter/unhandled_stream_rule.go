@@ -71,7 +71,7 @@ func (r UnhandledStreamRule) CheckContext(ctx context.Context, diff string) []ru
 				hasOnDone := strings.Contains(callBlock, "onDone:")
 
 				if !hasOnError || !hasOnDone {
-					if block.AddedLines[lineNum] || r.WorkingTree || len(block.AddedLines) > 0 {
+					if rulekit.LineReportableInDiff(block, lineNum, r.WorkingTree) {
 						key := block.File + ":" + strconv.Itoa(lineNum)
 						if !seen[key] {
 							seen[key] = true

@@ -75,7 +75,8 @@ func (App) Run(in protocol.Input) protocol.Output {
 		}
 		allowedByFile[f.Path] = allowed
 		lines := strings.Split(f.Content, "\n")
-		isTest := strings.HasSuffix(f.Path, "_test.rs") || strings.HasPrefix(f.Path, "tests/")
+		normPath := "/" + strings.TrimPrefix(strings.ReplaceAll(f.Path, "\\", "/"), "/")
+		isTest := strings.HasSuffix(normPath, "_test.rs") || strings.Contains(normPath, "/tests/")
 		findings = append(findings, bug.Analyze(f.Path, lines, allowed, isTest)...)
 		findings = append(findings, security.Analyze(f.Path, lines, allowed, isTest)...)
 		findings = append(findings, slop.Analyze(f.Path, lines, allowed)...)

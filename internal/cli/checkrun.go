@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/review"
@@ -52,6 +53,9 @@ func postCheckRun(findings []review.Finding, sha string) error {
 	}
 	var anns []annotation
 	for _, f := range findings {
+		if strings.TrimSpace(f.File) == "" {
+			continue
+		}
 		if len(anns) >= 50 { // GitHub caps annotations per request
 			break
 		}

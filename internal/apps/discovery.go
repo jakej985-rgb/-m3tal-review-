@@ -14,27 +14,40 @@ import (
 // Discover finds, validates, and describes available language apps.
 func Discover(ctx context.Context, cfg RunConfig) ([]App, []protocol.Diagnostic, error) {
 	var diags []protocol.Diagnostic
-	var searchDirs []string
+	type searchDir struct {
+		path        string
+		ambientPath bool
+	}
+	var searchDirs []searchDir
 
 	explicit := len(cfg.AppPaths) > 0
 	if explicit {
-		searchDirs = append(searchDirs, cfg.AppPaths...)
+		for _, p := range cfg.AppPaths {
+			searchDirs = append(searchDirs, searchDir{path: p})
+		}
 	} else {
-		searchDirs = append(searchDirs, cfg.ConfigApps...)
+		for _, p := range cfg.ConfigApps {
+			searchDirs = append(searchDirs, searchDir{path: p})
+		}
 		if envPaths := os.Getenv("REVIEW_APPS_PATH"); envPaths != "" {
-			searchDirs = append(searchDirs, filepath.SplitList(envPaths)...)
+			for _, p := range filepath.SplitList(envPaths) {
+				searchDirs = append(searchDirs, searchDir{path: p})
+			}
 		}
 		if pathEnv := os.Getenv("PATH"); pathEnv != "" {
 			for _, p := range filepath.SplitList(pathEnv) {
 				if p == "" || !filepath.IsAbs(p) || filepath.Clean(p) == "." {
 					continue
 				}
-				searchDirs = append(searchDirs, p)
+				searchDirs = append(searchDirs, searchDir{path: p, ambientPath: true})
 			}
 		}
 		if exe, err := os.Executable(); err == nil {
 			exeDir := filepath.Dir(exe)
-			searchDirs = append(searchDirs, exeDir, filepath.Join(exeDir, "review-apps"))
+			searchDirs = append(searchDirs,
+				searchDir{path: exeDir, ambientPath: true},
+				searchDir{path: filepath.Join(exeDir, "review-apps")},
+			)
 		}
 	}
 
@@ -53,7 +66,8 @@ func Discover(ctx context.Context, cfg RunConfig) ([]App, []protocol.Diagnostic,
 	seenNames := make(map[string]string)
 	var discovered []App
 
-	for _, dir := range searchDirs {
+	for _, sd := range searchDirs {
+		dir := sd.path
 		if dir == "" {
 			continue
 		}
@@ -69,7 +83,7 @@ func Discover(ctx context.Context, cfg RunConfig) ([]App, []protocol.Diagnostic,
 				continue
 			}
 			name := entry.Name()
-			if !isAppBinaryName(name) {
+			if !isAppBinaryName(name, !sd.ambientPath) {
 				continue
 			}
 			fullPath, absErr := filepath.Abs(filepath.Join(dir, name))
@@ -141,14 +155,25 @@ func hasWindowsExecExt(path string) bool {
 	return false
 }
 
-func isAppBinaryName(name string) bool {
-	if strings.HasPrefix(name, "m3tal-review-plugin-") {
+func isAppBinaryName(name string, allowShortPrefix bool) bool {
+	lower := strings.ToLower(name)
+	if strings.HasPrefix(lower, "m3tal-review-plugin-") {
 		return false
 	}
-	if strings.HasSuffix(name, ".json") {
+	if strings.HasSuffix(lower, ".json") {
 		return false
 	}
-	return strings.HasPrefix(name, "m3tal-review-") || strings.HasPrefix(name, "review-")
+	if strings.HasPrefix(lower, "m3tal-review-") {
+		rest := strings.TrimPrefix(lower, "m3tal-review-")
+		rest = strings.TrimSuffix(rest, ".exe")
+		return rest != ""
+	}
+	if allowShortPrefix && strings.HasPrefix(lower, "review-") {
+		rest := strings.TrimPrefix(lower, "review-")
+		rest = strings.TrimSuffix(rest, ".exe")
+		return rest != ""
+	}
+	return false
 }
 
 func isInsideDir(target, dir string) bool {

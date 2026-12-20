@@ -83,8 +83,10 @@ func patternRules(repositoryRoot string) []rulekit.Rule {
 			Patterns: []rulekit.LangPattern{
 				{Language: language.LanguageJavaScript, Pattern: regexp.MustCompile(`\b(?:Object\.assign|_?\.?merge|defaultsDeep|\[[^\]]+\]\s*=)\s*\(?\s*[^;]{0,120}?(?:req\.(?:body|query|params)|request\.)`), Message: "Object merge/assignment with request-controlled keys"},
 				{Language: language.LanguageTypeScript, Pattern: regexp.MustCompile(`\b(?:Object\.assign|_?\.?merge|defaultsDeep|\[[^\]]+\]\s*=)\s*\(?\s*[^;]{0,120}?(?:req\.(?:body|query|params)|request\.)`), Message: "Object merge/assignment with request-controlled keys"},
-				{Language: language.LanguageJavaScript, Pattern: regexp.MustCompile(`\[\s*["'\x60]__proto__["'\x60]\s*\]|\[\s*["'\x60]constructor["'\x60]\s*\]`), Message: "__proto__/constructor literal key can enable prototype pollution"},
-				{Language: language.LanguageTypeScript, Pattern: regexp.MustCompile(`\[\s*["'\x60]__proto__["'\x60]\s*\]|\[\s*["'\x60]constructor["'\x60]\s*\]`), Message: "__proto__/constructor literal key can enable prototype pollution"},
+			},
+			RawPatterns: []rulekit.LangPattern{
+				{Language: language.LanguageJavaScript, Pattern: regexp.MustCompile(`\[\s*["'\x60]__proto__["'\x60]\s*\]|\[\s*["'\x60]constructor["'\x60]\s*\]\s*=`), Message: "__proto__/constructor literal key can enable prototype pollution"},
+				{Language: language.LanguageTypeScript, Pattern: regexp.MustCompile(`\[\s*["'\x60]__proto__["'\x60]\s*\]|\[\s*["'\x60]constructor["'\x60]\s*\]\s*=`), Message: "__proto__/constructor literal key can enable prototype pollution"},
 			},
 		},
 		&rulekit.PatternRule{
@@ -217,12 +219,12 @@ func patternRules(repositoryRoot string) []rulekit.Rule {
 			Severity:       "low",
 			Remediation:    "Use constant-time comparison (crypto/subtle ConstantTimeCompare or hmac.Equal in Go; hmac.compare_digest in Python; crypto.timingSafeEqual in Node.js).",
 			ExcludePattern: regexp.MustCompile(`(^|/)[^/]*_test\.go$`),
-			SkipLine:       regexp.MustCompile(`==\s*(?:""|''|nil\b|0\b)|!=\s*(?:""|''|nil\b|0\b)|(?:^|[^a-zA-Z0-9_.])token\.[A-Z][A-Z0-9_]*\b`),
+			SkipLine:       regexp.MustCompile(`==\s*(?:""|''|nil\b|0\b|true\b|false\b|None\b)|!=\s*(?:""|''|nil\b|0\b|true\b|false\b|None\b)|(?:^|[^a-zA-Z0-9_.])token\.[A-Z][A-Z0-9_]*\b|(?i)\b(?:password|passwd|secret|token|api_?key|signature|mac|hash|digest)(?:s|Count|Len|Length|Size|Idx|Index|Line|Pos|Offset|Type|Kind|Mode|State|Status|Flag|Enabled|Disabled|TTL|Expiry|Timeout|Limit|Max|Min)\b`),
 			Patterns: []rulekit.LangPattern{
-				{Language: language.LanguagePython, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|api_?key|signature|mac|hash|digest)\w*\s*={2,3}\s*|={2,3}\s*(?:password|passwd|secret|token|api_?key|signature|mac|hash|digest)\w*\b)`), Message: "Possible timing-unsafe comparison of secret material"},
-				{Language: language.LanguageJavaScript, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*\s*===?\s*|===?\s*(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*\b)`), Message: "Possible timing-unsafe comparison of secret material"},
-				{Language: language.LanguageTypeScript, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*\s*===?\s*|===?\s*(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*\b)`), Message: "Possible timing-unsafe comparison of secret material"},
-				{Language: language.LanguageGo, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|apiKey|signature|mac)\w*\s*==|==\s*(?:password|passwd|secret|token|apiKey|signature|mac)\w*\b|\bbytes\.Equal\s*\([^)]*(?:password|passwd|secret|token|apiKey|signature|mac))`), Message: "Possible timing-unsafe comparison of secret material"},
+				{Language: language.LanguagePython, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|api_?key|signature|mac|hash|digest)\w*\s*={2,3}\s*[^=\s]|={2,3}\s*(?:password|passwd|secret|token|api_?key|signature|mac|hash|digest)\w*(?:\s|$|[),:;]))`), Message: "Possible timing-unsafe comparison of secret material"},
+				{Language: language.LanguageJavaScript, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*\s*===?\s*[^=\s]|===?\s*(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*(?:\s|$|[),:;]))`), Message: "Possible timing-unsafe comparison of secret material"},
+				{Language: language.LanguageTypeScript, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*\s*===?\s*[^=\s]|===?\s*(?:password|passwd|secret|token|api_?key|signature|hash|digest)\w*(?:\s|$|[),:;]))`), Message: "Possible timing-unsafe comparison of secret material"},
+				{Language: language.LanguageGo, Pattern: regexp.MustCompile(`(?i)(?:\b(?:password|passwd|secret|token|apiKey|signature|mac)\w*\s*==\s*[^=\s]|==\s*(?:password|passwd|secret|token|apiKey|signature|mac)\w*(?:\s|$|[),:;{])|\bbytes\.Equal\s*\([^)]*(?:password|passwd|secret|token|apiKey|signature|mac))`), Message: "Possible timing-unsafe comparison of secret material"},
 			},
 		},
 		&rulekit.PatternRule{
@@ -370,11 +372,12 @@ func patternRules(repositoryRoot string) []rulekit.Rule {
 			Runtime:     rt,
 			RuleName:    "dynamic-code-loading",
 			Severity:    "high",
+			Raw:         true,
 			Remediation: "Do not load code from user-controlled paths or module names.",
 			Patterns: []rulekit.LangPattern{
-				{Language: language.LanguageJavaScript, Pattern: regexp.MustCompile(`\brequire\s*\(\s*[^'"\s][^)]{0,120}|import\s*\(\s*[^'"\s][^)]{0,120}`), Message: "Dynamic require/import of non-literal specifier"},
+				{Language: language.LanguageJavaScript, Pattern: regexp.MustCompile(`(?:\brequire|\bimport)\s*\(\s*(?:[^'"\x60)\s][^)]{0,120}|\x60[^\x60]*\$\{)`), Message: "Dynamic require/import of non-literal specifier"},
 				{Language: language.LanguageJavaScript, Pattern: regexp.MustCompile(`\bnew RegExp\s*\([^)]{0,120}?(?:req\.|request\.)`), Message: "RegExp built from request data (ReDoS/injection risk)"},
-				{Language: language.LanguageTypeScript, Pattern: regexp.MustCompile(`\brequire\s*\(\s*[^'"\s][^)]{0,120}|import\s*\(\s*[^'"\s][^)]{0,120}`), Message: "Dynamic require/import of non-literal specifier"},
+				{Language: language.LanguageTypeScript, Pattern: regexp.MustCompile(`(?:\brequire|\bimport)\s*\(\s*(?:[^'"\x60)\s][^)]{0,120}|\x60[^\x60]*\$\{)`), Message: "Dynamic require/import of non-literal specifier"},
 				{Language: language.LanguageTypeScript, Pattern: regexp.MustCompile(`\bnew RegExp\s*\([^)]{0,120}?(?:req\.|request\.)`), Message: "RegExp built from request data (ReDoS/injection risk)"},
 				{Language: language.LanguagePython, Pattern: regexp.MustCompile(`importlib\.(?:import_module|__import__)\s*\(|__import__\s*\(`), Message: "Dynamic import of module name"},
 				{Language: language.LanguageGo, Pattern: regexp.MustCompile(`plugin\.Open\s*\(`), Message: "plugin.Open loads code from a path; ensure it is trusted"},

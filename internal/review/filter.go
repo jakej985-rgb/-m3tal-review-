@@ -29,6 +29,9 @@ func ApplyFindingFilters(diff string, findings []Finding, repositoryRoot string,
 	}
 
 	suppressed := inlineSuppressions(diff)
+	if repositoryRoot != "" {
+		mergeSourceSuppressions(suppressed, findings, repositoryRoot, workingTree)
+	}
 	var ignorePatterns []ignorePattern
 	if repositoryRoot != "" {
 		ignorePatterns = readIgnoreFile(repositoryRoot, workingTree)
@@ -38,9 +41,11 @@ func ApplyFindingFilters(diff string, findings []Finding, repositoryRoot string,
 	for _, f := range findings {
 		if policy != nil {
 			override, ok := policy.Rules[f.Rule]
-			if !ok && len(policy.Paths) > 0 {
-				// Per-path overrides: globs evaluated in sorted order so the
-				// first match wins deterministically.
+			if len(policy.Paths) > 0 {
+				// Per-path overrides take precedence over global rule defaults.
+				// Globs are evaluated in sorted order; keep scanning matching
+				// globs until one configures f.Rule so a broad glob like
+				// "**/*_test.go" without a rule entry does not shadow "testdata/**".
 				globs := make([]string, 0, len(policy.Paths))
 				for glob := range policy.Paths {
 					globs = append(globs, glob)
@@ -48,8 +53,11 @@ func ApplyFindingFilters(diff string, findings []Finding, repositoryRoot string,
 				sort.Strings(globs)
 				for _, glob := range globs {
 					if matchesRepoPath(glob, f.File) {
-						override, ok = policy.Paths[glob][f.Rule]
-						break
+						if pathOverride, hasRule := policy.Paths[glob][f.Rule]; hasRule {
+							override = pathOverride
+							ok = true
+							break
+						}
 					}
 				}
 			}
@@ -100,10 +108,10 @@ type fileSuppressions struct {
 	lines map[int]suppressionRules
 }
 
-// inlineSuppressions scans added lines for "m3tal-review: ignore" comments.
-// A trailing comment suppresses findings on its own line; a comment-only line
-// suppresses findings on the following line. "ignore-file" suppresses the
-// whole file.
+// inlineSuppressions scans added and context diff lines for "m3tal-review: ignore"
+// comments. A trailing comment suppresses findings on its own line; a
+// comment-only line suppresses findings on the following line. "ignore-file"
+// suppresses the whole file.
 func inlineSuppressions(diff string) map[string]*fileSuppressions {
 	result := make(map[string]*fileSuppressions)
 	for _, fd := range ParseDiff(diff) {
@@ -112,58 +120,103 @@ func inlineSuppressions(diff string) map[string]*fileSuppressions {
 			fs = &fileSuppressions{lines: make(map[int]suppressionRules)}
 			result[fd.Path] = fs
 		}
+		if len(fd.Lines) > 0 {
+			for _, dl := range fd.Lines {
+				if (dl.Type == "+" || dl.Type == " ") && dl.NewLineNumber > 0 {
+					recordInlineSuppressionLine(fs, dl.NewLineNumber, dl.Content)
+				}
+			}
+			continue
+		}
 		lines := make([]int, 0, len(fd.AddedLines))
 		lines = append(lines, fd.AddedLines...)
 		sort.Ints(lines)
 		for _, line := range lines {
-			text := fd.AddedText[line]
-			markerAt := strings.Index(text, "m3tal-review:")
-			if markerAt < 0 {
-				continue
-			}
-			rest := text[markerAt+len("m3tal-review:"):]
-			rest = strings.TrimLeft(rest, " \t")
-			if !strings.HasPrefix(rest, "ignore") {
-				continue
-			}
-			tail := strings.TrimPrefix(rest, "ignore")
-			tail = strings.TrimLeft(tail, " \t")
-			if strings.HasPrefix(tail, "-file") {
-				fs.all = true
-				continue
-			}
-			rules := parseSuppressionRules(tail)
-			// Determine whether code precedes the comment on this line.
-			target := line
-			if commentOnlyLine(text, markerAt) {
-				target = line + 1
-			}
-			entry := fs.lines[target]
-			if entry == nil {
-				entry = make(suppressionRules)
-				fs.lines[target] = entry
-			}
-			for name := range rules {
-				entry[name] = true
-			}
-			if len(rules) == 0 {
-				entry[""] = true // empty key = suppress all rules on this line
-			}
+			recordInlineSuppressionLine(fs, line, fd.AddedText[line])
 		}
 	}
 	return result
 }
 
+func mergeSourceSuppressions(result map[string]*fileSuppressions, findings []Finding, repositoryRoot string, workingTree bool) {
+	seenFiles := make(map[string]bool)
+	for _, f := range findings {
+		if f.File == "" || seenFiles[f.File] {
+			continue
+		}
+		seenFiles[f.File] = true
+		data, err := readRuleSource(repositoryRoot, f.File, workingTree)
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		fs := result[f.File]
+		if fs == nil {
+			fs = &fileSuppressions{lines: make(map[int]suppressionRules)}
+			result[f.File] = fs
+		}
+		for idx, text := range strings.Split(string(data), "\n") {
+			recordInlineSuppressionLine(fs, idx+1, strings.TrimRight(text, "\r"))
+		}
+	}
+}
+
+func recordInlineSuppressionLine(fs *fileSuppressions, line int, text string) {
+	markerAt, rest, ok := findSuppressionMarker(text)
+	if !ok {
+		return
+	}
+	tail := strings.TrimPrefix(rest, "ignore")
+	tail = strings.TrimLeft(tail, " \t:")
+	if strings.HasPrefix(tail, "-file") {
+		fs.all = true
+		return
+	}
+	rules := parseSuppressionRules(tail)
+	// Determine whether code precedes the comment on this line.
+	target := line
+	if commentOnlyLine(text, markerAt) {
+		target = line + 1
+	}
+	entry := fs.lines[target]
+	if entry == nil {
+		entry = make(suppressionRules)
+		fs.lines[target] = entry
+	}
+	for name := range rules {
+		entry[name] = true
+	}
+	if len(rules) == 0 {
+		entry[""] = true // empty key = suppress all rules on this line
+	}
+}
+
+func findSuppressionMarker(text string) (int, string, bool) {
+	if idx := strings.Index(text, "m3tal-review:"); idx >= 0 {
+		rest := strings.TrimLeft(text[idx+len("m3tal-review:"):], " \t")
+		if strings.HasPrefix(rest, "ignore") {
+			return idx, rest, true
+		}
+	}
+	if idx := strings.Index(text, "m3tal-review-ignore"); idx >= 0 {
+		rest := text[idx+len("m3tal-review-"):]
+		return idx, rest, true
+	}
+	return -1, "", false
+}
+
 // commentOnlyLine reports whether the text before the marker position is
 // entirely comment syntax (i.e., the marker sits on its own comment line).
 func commentOnlyLine(text string, markerAt int) bool {
-	prefix := text[:markerAt]
-	for _, opener := range []string{"//", "#", "/*", "*", "<!--", "-- "} {
-		if idx := strings.Index(prefix, opener); idx >= 0 {
-			return strings.TrimSpace(prefix[:idx]) == ""
+	trimmed := strings.TrimSpace(text[:markerAt])
+	if trimmed == "" {
+		return true
+	}
+	for _, opener := range []string{"{//", "{/*", "<!--", "//", "/*", "*", "#", "--", ";", "%"} {
+		if strings.HasPrefix(trimmed, opener) {
+			return true
 		}
 	}
-	return strings.TrimSpace(prefix) == ""
+	return false
 }
 
 func parseSuppressionRules(tail string) suppressionRules {
@@ -252,4 +305,31 @@ func readIgnoreFile(repositoryRoot string, workingTree bool) []ignorePattern {
 		patterns = append(patterns, entry)
 	}
 	return patterns
+}
+
+// FilterIgnoredPaths drops paths matched by whole-file entries (lines with no
+// rule restriction) in .m3tal-review-ignore so intentionally ignored trees do
+// not inflate unanalyzed_files or mark an audit/review incomplete.
+func FilterIgnoredPaths(paths []string, repositoryRoot string, workingTree bool) []string {
+	if len(paths) == 0 || repositoryRoot == "" {
+		return paths
+	}
+	patterns := readIgnoreFile(repositoryRoot, workingTree)
+	if len(patterns) == 0 {
+		return paths
+	}
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		ignored := false
+		for _, pattern := range patterns {
+			if len(pattern.rules) == 0 && matchesRepoPath(pattern.glob, p) {
+				ignored = true
+				break
+			}
+		}
+		if !ignored {
+			out = append(out, p)
+		}
+	}
+	return out
 }

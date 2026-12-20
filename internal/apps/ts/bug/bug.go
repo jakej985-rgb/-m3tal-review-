@@ -9,10 +9,45 @@ import (
 
 var (
 	reEmptyCatch     = regexp.MustCompile(`catch\s*(\([^)]*\))?\s*\{\s*\}`)
-	reMissingRadix   = regexp.MustCompile(`\bparseInt\s*\(\s*[^,)]+\s*\)`)
+	reParseIntCall   = regexp.MustCompile(`\bparseInt\s*\(`)
 	reLooseEq        = regexp.MustCompile(`[^=!]==[^=]`)
 	reLooseEqNullish = regexp.MustCompile(`==\s*(null|undefined)\b`)
 )
+
+func hasParseIntMissingRadix(maskedLine string) bool {
+	for _, loc := range reParseIntCall.FindAllStringIndex(maskedLine, -1) {
+		openIdx := strings.IndexByte(maskedLine[loc[0]:], '(')
+		if openIdx < 0 {
+			continue
+		}
+		start := loc[0] + openIdx + 1
+		depth := 1
+		topCommas := 0
+		closed := false
+		for i := start; i < len(maskedLine); i++ {
+			switch maskedLine[i] {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				depth--
+				if depth == 0 {
+					closed = true
+				}
+			case ',':
+				if depth == 1 {
+					topCommas++
+				}
+			}
+			if closed {
+				if topCommas == 0 && strings.TrimSpace(maskedLine[start:i]) != "" {
+					return true
+				}
+				break
+			}
+		}
+	}
+	return false
+}
 
 // Rules returns all TS/JS bug detector metadata.
 func Rules() []protocol.RuleInfo {
@@ -43,7 +78,7 @@ func Analyze(filePath string, maskedLines, rawLines []string, allowed func(int) 
 				Evidence: rawTrimmed, Remediation: "Log, handle, or rethrow the caught error.",
 			})
 		}
-		if reMissingRadix.MatchString(trimmed) {
+		if hasParseIntMissingRadix(trimmed) {
 			out = append(out, protocol.Finding{
 				Rule: "ts/bug/missing-radix", Category: protocol.CategoryBug, Severity: protocol.SeverityMedium, Confidence: protocol.ConfidenceHigh,
 				File: filePath, Line: lineNum, Message: "parseInt() called without explicit radix (e.g. 10)",

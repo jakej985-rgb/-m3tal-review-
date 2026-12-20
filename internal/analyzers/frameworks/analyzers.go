@@ -8,10 +8,14 @@ import (
 	"github.com/jakej985-rgb/m3tal-review/internal/analyzers"
 	"github.com/jakej985-rgb/m3tal-review/internal/planning"
 	"github.com/jakej985-rgb/m3tal-review/internal/review"
+	"github.com/jakej985-rgb/m3tal-review/internal/review/rulekit"
 )
 
 var (
 	reAsyncSetState  = regexp.MustCompile(`\bsetState\s*\(`)
+	reDartAwait      = regexp.MustCompile(`\bawait\b`)
+	reDartMounted    = regexp.MustCompile(`\bmounted\b`)
+	reDartAsyncBlock = regexp.MustCompile(`\basync\s*\*?\s*\{`)
 	reReactDanger    = regexp.MustCompile(`dangerouslySetInnerHTML\s*=`)
 	reUseEffectAsync = regexp.MustCompile(`useEffect\s*\(\s*async\b`)
 )
@@ -26,19 +30,52 @@ func (FlutterAnalyzer) Metadata() planning.AnalyzerMetadata {
 func (FlutterAnalyzer) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
 	var findings []review.Finding
 	for _, f := range req.Files {
-		if !strings.HasSuffix(f.Path, ".dart") {
+		if !strings.HasSuffix(f.Path, ".dart") || rulekit.IsTestOrFixtureFile(f.Path) {
 			continue
 		}
-		hasAwait := strings.Contains(f.Content, "await ")
-		hasMounted := strings.Contains(f.Content, "mounted")
-		if hasAwait && !hasMounted {
-			for idx, raw := range strings.Split(f.Content, "\n") {
-				if reAsyncSetState.MatchString(raw) {
-					findings = append(findings, review.Finding{
-						Rule: "flutter/bug/setstate-after-await", Category: "bug", Severity: "medium", Confidence: "medium",
-						File: f.Path, Line: idx + 1, Message: "setState() called in async file without mounted check",
-						Snippet: strings.TrimSpace(raw), Remediation: "Check 'if (!mounted) return;' before calling setState() after await.",
-					})
+		masked := string(rulekit.MaskNonCode(f.Path, f.Content))
+		rawLines := strings.Split(f.Content, "\n")
+		maskedLines := strings.Split(masked, "\n")
+
+		sawAwait := false
+		awaitDepth := 0
+		braceDepth := 0
+		sawMountedAfterAwait := false
+
+		for idx, line := range maskedLines {
+			if reDartAwait.MatchString(line) {
+				if !sawAwait {
+					awaitDepth = max(1, braceDepth)
+				}
+				sawAwait = true
+				sawMountedAfterAwait = false
+			}
+			if sawAwait && reDartMounted.MatchString(line) {
+				sawMountedAfterAwait = true
+			}
+			if sawAwait && !sawMountedAfterAwait && reAsyncSetState.MatchString(line) {
+				raw := ""
+				if idx < len(rawLines) {
+					raw = strings.TrimSpace(rawLines[idx])
+				}
+				findings = append(findings, review.Finding{
+					Rule: "flutter/bug/setstate-after-await", Category: "bug", Severity: "medium", Confidence: "medium",
+					File: f.Path, Line: idx + 1, Message: "setState() called after await without mounted check",
+					Snippet: raw, Remediation: "Check 'if (!mounted) return;' before calling setState() after await.",
+				})
+			}
+			for i := 0; i < len(line); i++ {
+				switch line[i] {
+				case '{':
+					braceDepth++
+				case '}':
+					if braceDepth > 0 {
+						braceDepth--
+					}
+					if sawAwait && braceDepth < awaitDepth {
+						sawAwait = false
+						sawMountedAfterAwait = false
+					}
 				}
 			}
 		}

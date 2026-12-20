@@ -14,14 +14,68 @@ import (
 )
 
 func shouldRunApps(repoRoot string, options reviewOptions) bool {
-	if options.NoApps {
+	return shouldRunAppsConfig(repoRoot, options.NoApps, options.Apps, options.AppPaths)
+}
+
+func shouldRunAppsAudit(repoRoot string, options auditOptions) bool {
+	return shouldRunAppsConfig(repoRoot, options.NoApps, options.Apps, options.AppPaths)
+}
+
+func shouldRunAppsConfig(repoRoot string, noApps, forceApps bool, appPaths []string) bool {
+	if noApps {
 		return false
 	}
-	if options.Apps || len(options.AppPaths) > 0 {
+	if forceApps || len(appPaths) > 0 {
 		return true
 	}
 	discovered, _, err := apps.Discover(context.Background(), apps.RunConfig{Root: repoRoot})
 	return err == nil && len(discovered) > 0
+}
+
+func normalizeGitFileStatus(status string) string {
+	s := strings.TrimSpace(status)
+	switch {
+	case s == "" || s == "M" || s == "modified":
+		return "modified"
+	case s == "A" || s == "added":
+		return "added"
+	case s == "D" || s == "deleted":
+		return "deleted"
+	case strings.HasPrefix(s, "R") || s == "renamed":
+		return "renamed"
+	default:
+		return "modified"
+	}
+}
+
+// readContainedAppFile safely reads a regular UTF-8/non-NUL file inside repoRoot
+// within protocol.MaxFileBytes, rejecting symlink escapes and oversized blobs.
+func readContainedAppFile(repoRoot, rel string) (string, bool) {
+	if !filepath.IsLocal(filepath.FromSlash(rel)) {
+		return "", false
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(repoRoot)
+	if err != nil {
+		resolvedRoot = repoRoot
+	}
+	fullPath := filepath.Join(repoRoot, filepath.FromSlash(rel))
+	target, err := filepath.EvalSymlinks(fullPath)
+	if err != nil {
+		return "", false
+	}
+	relResolved, err := filepath.Rel(resolvedRoot, target)
+	if err != nil || !filepath.IsLocal(relResolved) {
+		return "", false
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > protocol.MaxFileBytes {
+		return "", false
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || int64(len(data)) > protocol.MaxFileBytes || strings.IndexByte(string(data), 0) >= 0 {
+		return "", false
+	}
+	return string(data), true
 }
 
 func runAppsForReview(repoRoot string, options reviewOptions, diff string, stagedFiles []string, statuses map[string]string) ([]review.Finding, []string, []review.CheckResult, []review.AppRun, map[string]bool, bool, error) {
@@ -31,37 +85,44 @@ func runAppsForReview(repoRoot string, options reviewOptions, diff string, stage
 	}
 
 	files := make([]protocol.File, 0, len(stagedFiles))
+	var preUnanalyzed []string
 	useWorktree := options.Base != "" || options.Unstaged
 	missingRemoteContent := false
 	for _, rel := range stagedFiles {
-		status := statuses[rel]
-		if status == "" {
-			status = "modified"
+		status := normalizeGitFileStatus(statuses[rel])
+		if status == "deleted" {
+			continue
 		}
 		added := addedByFile[rel]
-		if status != "deleted" && len(added) == 0 {
+		if len(added) == 0 {
 			continue
 		}
 		var content string
-		if status != "deleted" {
-			if options.FileContents != nil {
-				data, ok := options.FileContents[rel]
-				if !ok {
-					missingRemoteContent = true
-					continue
-				}
-				content = string(data)
-			} else if useWorktree {
-				data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(rel)))
-				if err == nil {
-					content = string(data)
-				}
-			} else {
-				c, err := git.StagedFileContent(repoRoot, rel)
-				if err == nil {
-					content = string(c)
-				}
+		if options.FileContents != nil {
+			data, ok := options.FileContents[rel]
+			if !ok {
+				missingRemoteContent = true
+				continue
 			}
+			if int64(len(data)) > protocol.MaxFileBytes || strings.IndexByte(string(data), 0) >= 0 {
+				preUnanalyzed = append(preUnanalyzed, rel)
+				continue
+			}
+			content = string(data)
+		} else if useWorktree {
+			c, ok := readContainedAppFile(repoRoot, rel)
+			if !ok {
+				preUnanalyzed = append(preUnanalyzed, rel)
+				continue
+			}
+			content = c
+		} else {
+			c, err := git.StagedFileContent(repoRoot, rel)
+			if err != nil || int64(len(c)) > protocol.MaxFileBytes || strings.IndexByte(string(c), 0) >= 0 {
+				preUnanalyzed = append(preUnanalyzed, rel)
+				continue
+			}
+			content = string(c)
 		}
 		files = append(files, protocol.File{
 			Path:       rel,
@@ -83,6 +144,7 @@ func runAppsForReview(repoRoot string, options reviewOptions, diff string, stage
 	}
 
 	outFindings, checks, appRuns, unanalyzed, incomplete := collectAppOutputs(rep, options.Only, options.Skip, addedByFile)
+	unanalyzed = append(preUnanalyzed, unanalyzed...)
 	return outFindings, unanalyzed, checks, appRuns, rep.RoutedFiles, incomplete || missingRemoteContent, nil
 }
 
@@ -99,16 +161,39 @@ func collectAppOutputs(rep apps.RunReport, only, skip []string, addedByFile map[
 		}
 	}
 	var outFindings []review.Finding
-	for _, f := range rep.Findings {
-		if !ruleAllowed(only, skip, f.Rule) {
-			continue
-		}
-		if addedSets != nil && f.Line > 0 {
-			if s, ok := addedSets[f.File]; ok && len(s) > 0 && !s[f.Line] {
+	if len(rep.Apps) > 0 {
+		for _, ar := range rep.Apps {
+			if ar.Status != "ok" {
 				continue
 			}
+			for _, f := range ar.Output.Findings {
+				if !ruleAllowed(only, skip, f.Rule) {
+					continue
+				}
+				if addedSets != nil && f.Line > 0 {
+					if s, ok := addedSets[f.File]; ok && len(s) > 0 && !s[f.Line] {
+						continue
+					}
+				}
+				rf := protocolToReviewFinding(f)
+				if ar.App.Name != "" {
+					rf.Analyzers = []string{ar.App.Name}
+				}
+				outFindings = append(outFindings, rf)
+			}
 		}
-		outFindings = append(outFindings, protocolToReviewFinding(f))
+	} else {
+		for _, f := range rep.Findings {
+			if !ruleAllowed(only, skip, f.Rule) {
+				continue
+			}
+			if addedSets != nil && f.Line > 0 {
+				if s, ok := addedSets[f.File]; ok && len(s) > 0 && !s[f.Line] {
+					continue
+				}
+			}
+			outFindings = append(outFindings, protocolToReviewFinding(f))
+		}
 	}
 
 	unanalyzed := append([]string(nil), rep.UnanalyzedFiles...)
@@ -130,8 +215,17 @@ func collectAppOutputs(rep apps.RunReport, only, skip []string, addedByFile map[
 		if ar.Status != "ok" {
 			status = "failed"
 			incomplete = true
-			msg = fmt.Sprintf("%s failed: %v", ar.App.Name, ar.Err)
-			errText = ar.Err.Error()
+			if ar.Err != nil {
+				errText = ar.Err.Error()
+			}
+			if tail := strings.TrimSpace(ar.StderrTail); tail != "" {
+				if errText != "" {
+					errText += ": " + tail
+				} else {
+					errText = tail
+				}
+			}
+			msg = fmt.Sprintf("%s failed: %s", ar.App.Name, errText)
 			fmt.Fprintln(os.Stderr, msg)
 		} else {
 			for _, d := range ar.Output.Diagnostics {
@@ -211,6 +305,15 @@ func diffChunkPath(chunk string) string {
 }
 
 func protocolToReviewFinding(f protocol.Finding) review.Finding {
+	var analyzers []string
+	if prefix, _, ok := strings.Cut(f.Rule, "/"); ok && prefix != "" {
+		switch prefix {
+		case "py":
+			analyzers = []string{"review-python"}
+		default:
+			analyzers = []string{"review-" + prefix}
+		}
+	}
 	return review.Finding{
 		Rule:        f.Rule,
 		Category:    f.Category,
@@ -222,20 +325,21 @@ func protocolToReviewFinding(f protocol.Finding) review.Finding {
 		Remediation: f.Remediation,
 		Signature:   f.Fingerprint,
 		Snippet:     f.Evidence,
+		Analyzers:   analyzers,
 	}
 }
 
 func runAppsForAudit(repoRoot string, options auditOptions, reviewedFiles []string) ([]review.Finding, []string, []review.CheckResult, []review.AppRun, bool, error) {
 	files := make([]protocol.File, 0, len(reviewedFiles))
 	for _, rel := range reviewedFiles {
-		data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(rel)))
-		if err != nil {
+		content, ok := readContainedAppFile(repoRoot, rel)
+		if !ok {
 			continue
 		}
 		files = append(files, protocol.File{
 			Path:    rel,
 			Status:  "modified",
-			Content: string(data),
+			Content: content,
 		})
 	}
 
@@ -260,14 +364,77 @@ func normalizeRuleForDedupe(rule string) string {
 		r = r[idx+1:]
 	}
 	switch r {
-	case "eval-injection", "dangerous-eval":
+	case "eval-injection", "dangerous-eval", "eval-exec", "eval-var":
 		return "eval-call"
-	case "tls-verification", "insecure-tls-verification":
+	case "tls-verification", "insecure-tls-verification", "insecure-tls":
 		return "tls-insecure-skip-verify"
-	case "hardcoded-credentials":
+	case "hardcoded-credentials", "hardcoded-secret", "exposed-secret", "high-entropy-secret", "secret-material", "env-secret-committed":
 		return "hardcoded-credential"
+	case "sql-injection", "sql-string-concat", "sql-fstring":
+		return "sql-injection"
+	case "command-injection", "risky-shell-execution", "exec-command-var", "subprocess-shell-true", "child-process-exec", "command-exec":
+		return "command-injection"
+	case "unsafe-deserialization", "insecure-deserialization", "jvm-insecure-deserialization":
+		return "unsafe-deserialization"
+	case "cross-site-scripting", "dom-xss", "xss-extra-sinks":
+		return "cross-site-scripting"
+	case "ssrf", "ssrf-unvalidated-url":
+		return "ssrf"
+	case "iac-exposure", "iac-public-cidr":
+		return "iac-exposure"
+	case "dockerfile-remote-add", "docker-remote-add":
+		return "dockerfile-remote-add"
+	case "dockerfile-user", "docker-root-user":
+		return "dockerfile-user"
+	case "unpinned-image", "docker-latest-tag":
+		return "unpinned-image"
+	case "actions-script-injection", "gha-script-injection":
+		return "actions-script-injection"
+	case "actions-write-all-permissions", "actions-write-all":
+		return "actions-write-all"
+	case "unpinned-action", "actions-unpinned-uses":
+		return "unpinned-action"
+	case "jvm-coroutine-leak", "coroutine-global-scope":
+		return "jvm-coroutine-leak"
+	case "debug-leftover", "print-in-prod":
+		return "debug-leftover"
+	case "unmounted-async-gap", "async-build-context":
+		return "async-build-context"
 	}
 	return r
+}
+
+func codeSlopOverlapSlug(msg string) string {
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.Contains(lower, "discarded with blank identifier"):
+		return "ignored-error"
+	case strings.Contains(lower, "unchecked type assertion"):
+		return "unchecked-type-assert"
+	case strings.Contains(lower, "defer inside a loop"):
+		return "defer-in-loop"
+	case strings.Contains(lower, "else branch after a terminating statement"):
+		return "else-after-return"
+	case strings.Contains(lower, "returns boolean literals"):
+		return "bool-if-return"
+	case strings.Contains(lower, "redundant boolean comparison"):
+		return "redundant-bool-compare"
+	case strings.Contains(lower, "nesting depth"):
+		return "deep-nesting"
+	case strings.Contains(lower, "empty catch") || strings.Contains(lower, "swallowed exception"):
+		return "empty-catch"
+	case strings.Contains(lower, "empty branch") || strings.Contains(lower, "empty if"):
+		return "empty-branch"
+	case strings.Contains(lower, "debug leftover"):
+		return "debug-leftover"
+	case strings.Contains(lower, "fmt.print"):
+		return "fmt-print-in-lib"
+	case strings.Contains(lower, "console.log"):
+		return "console-log"
+	case strings.Contains(lower, "todo") || strings.Contains(lower, "fixme"):
+		return "todo-without-issue"
+	}
+	return ""
 }
 
 func dedupeAppAndLegacyFindings(legacyFindings, appFindings []review.Finding) []review.Finding {
@@ -279,27 +446,26 @@ func dedupeAppAndLegacyFindings(legacyFindings, appFindings []review.Finding) []
 		line int
 		rule string
 	}
-	type fileLine struct {
-		file string
-		line int
-	}
-	seen := make(map[overlapKey]bool, len(appFindings))
-	ignoredErrLines := make(map[fileLine]bool)
+	seen := make(map[overlapKey]bool, len(appFindings)*2)
 	for _, f := range appFindings {
+		norm := normalizeRuleForDedupe(f.Rule)
 		seen[overlapKey{
 			file: f.File,
 			line: f.Line,
-			rule: normalizeRuleForDedupe(f.Rule),
+			rule: norm,
 		}] = true
-		if f.Rule == "go/bug/ignored-error" {
-			ignoredErrLines[fileLine{file: f.File, line: f.Line}] = true
+		if norm == "redundant-boolean" {
+			seen[overlapKey{file: f.File, line: f.Line, rule: "redundant-bool-compare"}] = true
 		}
 	}
 	out := make([]review.Finding, 0, len(legacyFindings)+len(appFindings))
 	for _, f := range legacyFindings {
-		if f.Rule == "code-slop" && strings.Contains(f.Message, "discarded with blank identifier") &&
-			ignoredErrLines[fileLine{file: f.File, line: f.Line}] {
-			continue
+		if f.Rule == "code-slop" {
+			if slug := codeSlopOverlapSlug(f.Message); slug != "" {
+				if seen[overlapKey{file: f.File, line: f.Line, rule: slug}] {
+					continue
+				}
+			}
 		}
 		k := overlapKey{
 			file: f.File,

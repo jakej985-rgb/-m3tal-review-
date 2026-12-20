@@ -169,12 +169,36 @@ func sourceMatchesDiff(fd FileDiff, source []byte) bool {
 	return true
 }
 
+func readContainedWorkingTreeFile(repoRoot, file string) ([]byte, error) {
+	if !filepath.IsLocal(file) || file == "." {
+		return nil, os.ErrInvalid
+	}
+	root := repoRoot
+	if root == "" {
+		root = "."
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		resolvedRoot = root
+	}
+	fullPath := filepath.Join(root, file)
+	target, err := filepath.EvalSymlinks(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(resolvedRoot, target)
+	if err != nil || !filepath.IsLocal(rel) {
+		return nil, os.ErrPermission
+	}
+	return os.ReadFile(target)
+}
+
 func (r SlopRule) readImplicitSource(file string) ([]byte, error) {
 	if !filepath.IsLocal(file) || file == "." {
 		return nil, os.ErrInvalid
 	}
 	if r.WorkingTree {
-		return os.ReadFile(filepath.Join(".", file))
+		return readContainedWorkingTreeFile(".", file)
 	}
 	return git.StagedFileContent(".", file)
 }
@@ -216,7 +240,7 @@ func (r SlopRule) readSourceForAnalysis(file string) ([]byte, error) {
 		return nil, os.ErrInvalid
 	}
 	if r.WorkingTree {
-		return os.ReadFile(filepath.Join(r.RepositoryRoot, file))
+		return readContainedWorkingTreeFile(r.RepositoryRoot, file)
 	}
 	return git.StagedFileContent(r.RepositoryRoot, file)
 }
@@ -390,7 +414,7 @@ func (r SlopRule) checkGoFileASTWithDiff(fd FileDiff) []Finding {
 	var content []byte
 	var err error
 	if r.WorkingTree {
-		content, err = os.ReadFile(filepath.Join(r.RepositoryRoot, file))
+		content, err = readContainedWorkingTreeFile(r.RepositoryRoot, file)
 	} else {
 		content, err = git.StagedFileContent(r.RepositoryRoot, file)
 	}

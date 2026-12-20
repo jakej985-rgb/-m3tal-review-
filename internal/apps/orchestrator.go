@@ -76,6 +76,10 @@ func Run(ctx context.Context, cfg RunConfig, files []protocol.File) (RunReport, 
 			for _, u := range res.Output.Unanalyzed {
 				report.UnanalyzedFiles = append(report.UnanalyzedFiles, u.File)
 			}
+		} else {
+			for _, f := range plan.ByApp[res.App.Name] {
+				report.UnanalyzedFiles = append(report.UnanalyzedFiles, f.Path)
+			}
 		}
 	}
 

@@ -303,7 +303,13 @@ func selectFilesForAnalyzer(meta planning.AnalyzerMetadata, all []TargetFile, by
 			addLanguageFiles(add, meta.Languages, byLang)
 			addPatternFiles(add, meta.FilePatterns, all)
 		}
-		addEmbeddedIfDeclared(meta, addEmbedded)
+		if meta.SupportsEmbedded() {
+			if len(meta.Languages) > 0 {
+				addLanguageFiles(add, meta.Languages, embeddedByLang)
+			} else {
+				addEmbedded()
+			}
+		}
 		if allowAmbiguousFamily && meta.HasFileScope() && len(meta.Languages) > 0 {
 			addAmbiguousFamilyFiles(add, meta.Languages, all)
 		}

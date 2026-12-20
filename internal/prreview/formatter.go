@@ -221,9 +221,6 @@ func buildInlineCommentBody(f review.Finding, repoRoot string, fileContents map[
 		} else if repoRoot != "" {
 			content, _ = repair.ReadContainedFile(repoRoot, f.File)
 		}
-		if len(content) == 0 && fileContents == nil && f.Snippet != "" {
-			content = []byte(f.Snippet)
-		}
 		if len(content) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			prop, err := fixer.GenerateProposal(ctx, repoRoot, f, content)
@@ -385,64 +382,81 @@ func buildSummaryMarkdown(report *PRReviewReport, synthesis *PRSynthesis, remain
 }
 
 func extractSuggestionFromPatch(patch string, targetLine int) string {
-	lines := strings.Split(patch, "\n")
-	type hunk struct {
-		startLine int
-		lineCount int
+	if targetLine < 1 || strings.TrimSpace(patch) == "" {
+		return ""
+	}
+	type hunkEdit struct {
+		origLine  int
+		deleted   []string
 		additions []string
 	}
+	var edits []hunkEdit
+	var targetContextLine string
+	hasTargetContext := false
 
-	var hunks []hunk
-	var currentHunk *hunk
+	lines := strings.Split(patch, "\n")
+	origLine := 0
+	inHunk := false
+	var pending *hunkEdit
+	flushPending := func() {
+		if pending != nil {
+			edits = append(edits, *pending)
+			pending = nil
+		}
+	}
 
 	for _, l := range lines {
 		if strings.HasPrefix(l, "@@ ") {
-			if currentHunk != nil {
-				hunks = append(hunks, *currentHunk)
-			}
-			currentHunk = &hunk{startLine: targetLine, lineCount: 1}
+			flushPending()
+			inHunk = false
 			parts := strings.Split(l, " ")
 			if len(parts) >= 3 && strings.HasPrefix(parts[1], "-") {
 				sub := strings.TrimPrefix(parts[1], "-")
 				nums := strings.Split(sub, ",")
-				origStart, _ := strconv.Atoi(nums[0])
-				origCount := 1
-				if len(nums) > 1 {
-					origCount, _ = strconv.Atoi(nums[1])
+				if origStart, err := strconv.Atoi(nums[0]); err == nil {
+					origLine = origStart
+					inHunk = true
 				}
-				currentHunk.startLine = origStart
-				currentHunk.lineCount = origCount
 			}
 			continue
 		}
-		if currentHunk != nil {
-			if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++") {
-				currentHunk.additions = append(currentHunk.additions, strings.TrimPrefix(l, "+"))
+		if !inHunk || strings.HasPrefix(l, "\\") {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(l, "-") && !strings.HasPrefix(l, "---"):
+			if pending == nil {
+				pending = &hunkEdit{origLine: origLine}
 			}
+			pending.deleted = append(pending.deleted, strings.TrimPrefix(l, "-"))
+			origLine++
+		case strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++"):
+			if pending == nil {
+				pending = &hunkEdit{origLine: origLine}
+			}
+			pending.additions = append(pending.additions, strings.TrimPrefix(l, "+"))
+		case strings.HasPrefix(l, " "):
+			flushPending()
+			if origLine == targetLine {
+				targetContextLine = strings.TrimPrefix(l, " ")
+				hasTargetContext = true
+			}
+			origLine++
 		}
 	}
-	if currentHunk != nil {
-		hunks = append(hunks, *currentHunk)
-	}
+	flushPending()
 
-	if len(hunks) == 0 {
+	if len(edits) != 1 {
 		return ""
 	}
-
-	for _, h := range hunks {
-		if targetLine >= h.startLine && targetLine <= h.startLine+h.lineCount {
-			if len(h.additions) > 0 {
-				return strings.Join(h.additions, "\n")
-			}
-		}
+	ed := edits[0]
+	if len(ed.deleted) == 1 && ed.origLine == targetLine && len(ed.additions) > 0 {
+		return strings.Join(ed.additions, "\n")
 	}
-
-	for _, h := range hunks {
-		if len(h.additions) > 0 {
-			return strings.Join(h.additions, "\n")
-		}
+	if len(ed.deleted) == 0 && ed.origLine == targetLine && len(ed.additions) > 0 && hasTargetContext {
+		withTarget := append(append([]string(nil), ed.additions...), targetContextLine)
+		return strings.Join(withTarget, "\n")
 	}
-
 	return ""
 }
 

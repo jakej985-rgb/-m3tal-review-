@@ -66,8 +66,10 @@ func (r *PatternRule) CheckContext(ctx context.Context, diff string) []Finding {
 			continue
 		}
 		fileLanguage := (language.CodeChecker{}).Language(block.File)
-		code := block.Text
-		if !r.Raw {
+		var code string
+		if r.Raw {
+			code = string(MaskComments(block.File, block.Text))
+		} else {
 			code = string(MaskNonCode(block.File, block.Text))
 		}
 		for _, p := range r.Patterns {
@@ -121,29 +123,30 @@ func (r *PatternRule) CheckContext(ctx context.Context, diff string) []Finding {
 				})
 			}
 		}
-		if !r.Raw {
+		if !r.Raw && len(r.RawPatterns) > 0 {
+			commentFree := string(MaskComments(block.File, block.Text))
 			for _, p := range r.RawPatterns {
 				if p.Language != fileLanguage && !(r.AnyLanguage && p.Language == language.LanguageUnknown) {
 					continue
 				}
-				for _, match := range p.Pattern.FindAllStringIndex(block.Text, -1) {
+				for _, match := range p.Pattern.FindAllStringIndex(commentFree, -1) {
 					if r.InspectCallArgs && r.MatchAbsent != nil {
-						callArgs := ExtractBalancedCallArgs(block.Text, match[0])
+						callArgs := ExtractBalancedCallArgs(commentFree, match[0])
 						if callArgs != "" && r.MatchAbsent.MatchString(callArgs) {
 							continue
 						}
-					} else if r.MatchAbsent != nil && r.MatchAbsent.MatchString(block.Text[match[0]:match[1]]) {
+					} else if r.MatchAbsent != nil && r.MatchAbsent.MatchString(commentFree[match[0]:match[1]]) {
 						continue
 					}
-					if !MatchTouchesAdded(block, block.Text, match[0], match[1]) {
+					if !MatchTouchesAdded(block, commentFree, match[0], match[1]) {
 						continue
 					}
-					line := LineAtOffset(block.FirstLine, block.Text, match[0])
+					line := LineAtOffset(block.FirstLine, commentFree, match[0])
 					lineText := LineContentAt(block.Text, match[0])
 					if IsScannerPatternDefinition(lineText) {
 						continue
 					}
-					if r.SkipLine != nil && r.SkipLine.MatchString(lineText) {
+					if r.SkipLine != nil && (r.SkipLine.MatchString(LineContentAt(commentFree, match[0])) || r.SkipLine.MatchString(lineText)) {
 						continue
 					}
 					key := block.File + ":" + strconv.Itoa(line)

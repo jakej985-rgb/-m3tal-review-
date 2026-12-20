@@ -25,6 +25,8 @@ type RunnerConfig struct {
 	ToolPaths      map[string]string
 	Baseline       string
 	WriteBaseline  string
+	Only           []string
+	Skip           []string
 	Include        []string
 	Exclude        []string
 	SortBy         string
@@ -85,12 +87,19 @@ func RunPipeline(cfg RunnerConfig) error {
 	copy(findings, cfg.InitialFindings)
 
 	var confidenceChecks []review.CheckResult
+	appendAllowed := func(extra []review.Finding) {
+		for _, ef := range extra {
+			if ruleAllowed(cfg.Only, cfg.Skip, ef.Rule) {
+				findings = append(findings, ef)
+			}
+		}
+	}
 	if cfg.Profile == "full" {
 		if cfg.Progress != nil {
 			cfg.Progress.Tick("Running Go confidence checks")
 		}
 		checkFindings, results := runGoConfidenceChecks(cfg.RepositoryRoot)
-		findings = append(findings, checkFindings...)
+		appendAllowed(checkFindings)
 		confidenceChecks = results
 	}
 	if cfg.WithTools {
@@ -98,7 +107,7 @@ func RunPipeline(cfg RunnerConfig) error {
 			cfg.Progress.Tick("Running external tool scanners")
 		}
 		toolFindings, results := runOptionalLocalToolsWithOverrides(cfg.RepositoryRoot, cfg.ToolPaths)
-		findings = append(findings, toolFindings...)
+		appendAllowed(toolFindings)
 		confidenceChecks = append(confidenceChecks, results...)
 	}
 
@@ -113,7 +122,7 @@ func RunPipeline(cfg RunnerConfig) error {
 			cfg.Progress.Tick("Running semantic analyzers")
 		}
 		semFindings, semChecks, section := runSemanticPipeline(cfg)
-		findings = append(findings, semFindings...)
+		appendAllowed(semFindings)
 		confidenceChecks = append(confidenceChecks, semChecks...)
 		analysisSection = section
 	}
@@ -170,15 +179,18 @@ func RunPipeline(cfg RunnerConfig) error {
 			Files:          targetFiles,
 			Diff:           cfg.Diff,
 		})
-		findings = append(findings, pFindings...)
+		appendAllowed(pFindings)
 		confidenceChecks = append(confidenceChecks, pChecks...)
 	}
 
+	// Apply policy, .m3tal-review-ignore, and inline suppressions BEFORE
+	// grouping so disabled or suppressed findings cannot leak severity/evidence
+	// into a merged group or delete an unsuppressed sibling finding. Applies to
+	// both staged/diff reviews and working-tree audits (covering app, semantic,
+	// external tool, plugin, vuln, and dependency findings uniformly).
+	isWorkingTree := cfg.Scope == "working-tree" || cfg.WorkingTreeDiff
+	findings = review.ApplyFindingFilters(cfg.Diff, findings, cfg.RepositoryRoot, isWorkingTree)
 	findings = review.GroupFindings(findings)
-
-	if cfg.Scope == "staged" && cfg.Diff != "" {
-		findings = review.ApplyFindingFilters(cfg.Diff, findings, cfg.RepositoryRoot, cfg.WorkingTreeDiff)
-	}
 
 	if cfg.Baseline != "" {
 		baseline, err := loadBaseline(cfg.Baseline)
@@ -236,6 +248,12 @@ func RunPipeline(cfg RunnerConfig) error {
 	report.Coverage = cfg.Coverage
 	report.Analysis = analysisSection
 
+	cfg.UnanalyzedFiles = review.FilterIgnoredPaths(cfg.UnanalyzedFiles, cfg.RepositoryRoot, isWorkingTree)
+	if cfg.Coverage != nil {
+		cfg.Coverage.UnanalyzedFiles = len(cfg.UnanalyzedFiles)
+		cfg.Coverage.Complete = len(cfg.UnanalyzedFiles) == 0
+	}
+
 	if cfg.Scope == "working-tree" {
 		if len(cfg.UnanalyzedFiles) > 0 {
 			report.UnanalyzedFiles = cfg.UnanalyzedFiles
@@ -289,9 +307,8 @@ func RunPipeline(cfg RunnerConfig) error {
 		}
 	}
 
-	isWorkingTree := cfg.Scope == "working-tree"
 	diffArg := cfg.Diff
-	if isWorkingTree {
+	if cfg.Scope == "working-tree" {
 		diffArg = ""
 	}
 	review.AttachSnippetsToReport(&report, diffArg, cfg.RepositoryRoot, isWorkingTree)

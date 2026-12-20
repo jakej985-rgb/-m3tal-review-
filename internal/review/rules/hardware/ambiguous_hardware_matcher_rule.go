@@ -66,7 +66,18 @@ func (r AmbiguousHardwareMatcherRule) CheckContext(ctx context.Context, diff str
 
 		if loc := firstMatchUsbLoopRe.FindStringIndex(scanText); loc != nil {
 			lineNum := startLine + strings.Count(scanText[:loc[0]], "\n")
-			if block.AddedLines[lineNum] || r.WorkingTree || len(block.AddedLines) > 0 {
+			touches := rulekit.MatchTouchesAdded(block, scanText, loc[0], loc[1]) ||
+				(r.WorkingTree && len(block.AddedLines) == 0 && len(block.DeletedLines) == 0)
+			if touches {
+				if len(block.AddedLines) > 0 && !block.AddedLines[lineNum] {
+					endLine := rulekit.LineAtOffset(startLine, scanText, loc[1])
+					for l := lineNum; l <= endLine; l++ {
+						if block.AddedLines[l] {
+							lineNum = l
+							break
+						}
+					}
+				}
 				key := block.File + ":" + strconv.Itoa(lineNum)
 				if !seen[key] {
 					seen[key] = true

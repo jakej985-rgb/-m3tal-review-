@@ -139,8 +139,12 @@ func (r DesignSystemRule) loadDesignSystemSpec() designSystemSpec {
 			continue
 		}
 		for _, entry := range entries {
-			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") {
+			if !entry.IsDir() && entry.Type()&os.ModeSymlink == 0 && strings.HasSuffix(entry.Name(), ".md") {
 				docPath := filepath.Join(dir, entry.Name())
+				info, err := entry.Info()
+				if err != nil || info.Mode()&os.ModeSymlink != 0 {
+					continue
+				}
 				data, err := os.ReadFile(docPath)
 				if err != nil {
 					continue

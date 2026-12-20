@@ -134,7 +134,7 @@ var (
 
 	goroutineLeakExcludePattern = regexp.MustCompile(`(?:_test\.go$|(?:^|/)testdata/)`)
 	goroutineLeakMatchAbsent    = regexp.MustCompile(
-		`(?i)(?:Context|\.Done\(\)|time\.After|<-|select\s*\{|WaitGroup|ticker|break|return)`,
+		`(?i)(?:Context|\.Done\(\)|\.Close\(\)|time\.After|<-|select\s*\{|WaitGroup|ticker|break|return)`,
 	)
 	goroutineLeakPattern = regexp.MustCompile(`\bgo\s+func\s*\(\s*\)\s*\{[\s\S]{0,300}?\}\s*\(\s*\)`)
 )

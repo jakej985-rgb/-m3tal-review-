@@ -205,7 +205,7 @@ func maskTSRange(src string, i int, stopAtCloseBrace bool, out *strings.Builder)
 			q := ch
 			out.WriteByte(q)
 			i++
-			for i < n && src[i] != q {
+			for i < n && src[i] != q && src[i] != '\n' {
 				if src[i] == '\\' && i+1 < n {
 					out.WriteByte(' ')
 					if src[i+1] == '\n' {
@@ -216,14 +216,10 @@ func maskTSRange(src string, i int, stopAtCloseBrace bool, out *strings.Builder)
 					i += 2
 					continue
 				}
-				if src[i] == '\n' {
-					out.WriteByte('\n')
-				} else {
-					out.WriteByte(' ')
-				}
+				out.WriteByte(' ')
 				i++
 			}
-			if i < n {
+			if i < n && src[i] == q {
 				out.WriteByte(q)
 				i++
 			}
@@ -281,7 +277,7 @@ func isRegexStart(src string, slashIdx int) bool {
 			return false
 		}
 		return true
-	case '(', '[', '{', ',', ';', '=', ':', '!', '&', '|', '?', '*', '%', '^', '~', '<', '>':
+	case '(', '[', '{', ',', ';', '=', ':', '!', '&', '|', '?', '*', '%', '^', '~':
 		return true
 	}
 	return false

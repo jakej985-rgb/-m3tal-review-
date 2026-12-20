@@ -26,23 +26,34 @@ func Analyze(filePath string, lines []string, allowed func(int) bool, isWorkflow
 		return nil
 	}
 	var out []protocol.Finding
+	heredocEnd := ""
 	for i, raw := range lines {
 		lineNum := i + 1
-		if !allowed(lineNum) {
+		trimmed := strings.TrimSpace(raw)
+		if heredocEnd != "" {
+			if trimmed == heredocEnd {
+				heredocEnd = ""
+			}
 			continue
 		}
-		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if reCD.MatchString(raw) && !strings.Contains(raw, "||") && !strings.Contains(raw, "&&") {
+		masked := maskShellLine(raw)
+		if delim := detectHeredoc(masked); delim != "" {
+			heredocEnd = delim
+		}
+		if !allowed(lineNum) {
+			continue
+		}
+		if reCD.MatchString(masked) && !strings.Contains(masked, "||") && !strings.Contains(masked, "&&") {
 			out = append(out, protocol.Finding{
 				Rule: "shell/bug/cd-without-exit", Category: protocol.CategoryBug, Severity: protocol.SeverityMedium, Confidence: protocol.ConfidenceHigh,
 				File: filePath, Line: lineNum, Message: "cd without '|| exit' or '&&' can run later commands in the wrong directory",
 				Evidence: trimmed, Remediation: "Use 'cd <dir> || exit 1' or a subshell.",
 			})
 		}
-		if reUnquotedArg.MatchString(raw) {
+		if reUnquotedArg.MatchString(masked) {
 			out = append(out, protocol.Finding{
 				Rule: "shell/bug/unquoted-var-expansion", Category: protocol.CategoryBug, Severity: protocol.SeverityMedium, Confidence: protocol.ConfidenceMedium,
 				File: filePath, Line: lineNum, Message: "Unquoted variable expansion can break on spaces or glob characters",
@@ -51,4 +62,71 @@ func Analyze(filePath string, lines []string, allowed func(int) bool, isWorkflow
 		}
 	}
 	return out
+}
+
+var reHeredoc = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
+
+func detectHeredoc(masked string) string {
+	if m := reHeredoc.FindStringSubmatch(masked); len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
+
+// maskShellLine blanks single/double-quoted string contents and trailing # comments
+// while preserving heredoc operators outside quotes.
+func maskShellLine(s string) string {
+	b := []byte(s)
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			} else {
+				b[i] = ' '
+			}
+			continue
+		}
+		if inDouble {
+			if c == '\\' && i+1 < len(b) {
+				b[i] = ' '
+				b[i+1] = ' '
+				i++
+				continue
+			}
+			if c == '"' {
+				inDouble = false
+			} else {
+				b[i] = ' '
+			}
+			continue
+		}
+		if c == '\\' && i+1 < len(b) {
+			i++
+			continue
+		}
+		if c == '\'' {
+			if i >= 2 && b[i-1] == '<' && b[i-2] == '<' {
+				continue
+			}
+			inSingle = true
+			continue
+		}
+		if c == '"' {
+			if i >= 2 && b[i-1] == '<' && b[i-2] == '<' {
+				continue
+			}
+			inDouble = true
+			continue
+		}
+		if c == '#' && (i == 0 || b[i-1] == ' ' || b[i-1] == '\t' || b[i-1] == ';') {
+			for j := i; j < len(b); j++ {
+				b[j] = ' '
+			}
+			break
+		}
+	}
+	return string(b)
 }

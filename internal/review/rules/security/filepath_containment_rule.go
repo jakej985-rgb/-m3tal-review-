@@ -468,12 +468,22 @@ func (r *FilepathContainmentRule) CheckContext(ctx context.Context, diff string)
 					pathUnion := strings.Join(pathPatterns, "|")
 
 					hasPrefixRe := regexp.MustCompile(`\bstrings\.HasPrefix\s*\([^,]+,\s*(?:` + pathUnion + `)\b|\bstrings\.HasPrefix\s*\([^)]*(?:` + pathUnion + `)[^,]*,`)
-					relRe := regexp.MustCompile(`\bfilepath\.Rel\s*\([^,]+,\s*(?:` + pathUnion + `)\s*\)`)
+					relRe := regexp.MustCompile(`\bfilepath\.(?:Rel|IsLocal)\s*\([^)]*\b(?:` + pathUnion + `)\b`)
+					lstatRe := regexp.MustCompile(`\bos\.Lstat\s*\(\s*(?:` + pathUnion + `)\s*\)`)
+					regularGuardRe := regexp.MustCompile(`\.IsRegular\s*\(\s*\)|os\.ModeSymlink`)
 
 					finalPathProtected := false
+					sawLstat := false
 					for k := fn.start; k < absLine; k++ {
 						checkLine := lines[k]
 						if hasPrefixRe.MatchString(checkLine) || relRe.MatchString(checkLine) {
+							finalPathProtected = true
+							break
+						}
+						if lstatRe.MatchString(checkLine) {
+							sawLstat = true
+						}
+						if sawLstat && regularGuardRe.MatchString(checkLine) {
 							finalPathProtected = true
 							break
 						}
@@ -718,16 +728,24 @@ func isDynamicKeyValidatedBefore(lines []string, fnStart, absLine int, dynamicKe
 }
 
 func hasEarlyReturnInBlock(lines []string, startLine, limitLine int) bool {
-	end := startLine + 4
-	if limitLine < end {
-		end = limitLine
-	}
-	for i := startLine; i < end; i++ {
-		if regexp.MustCompile(`\breturn\b`).MatchString(lines[i]) {
+	returnRe := regexp.MustCompile(`\breturn\b`)
+	depth := 0
+	opened := false
+	for i := startLine; i < limitLine && i < len(lines); i++ {
+		if returnRe.MatchString(lines[i]) {
 			return true
 		}
-		if i > startLine && strings.Contains(lines[i], "}") {
-			break
+		for _, ch := range lines[i] {
+			switch ch {
+			case '{':
+				depth++
+				opened = true
+			case '}':
+				depth--
+				if opened && depth <= 0 {
+					return false
+				}
+			}
 		}
 	}
 	return false

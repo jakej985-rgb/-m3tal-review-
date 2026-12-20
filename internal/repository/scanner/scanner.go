@@ -60,16 +60,17 @@ type ScanOptions struct {
 }
 
 var defaultSkipDirs = map[string]bool{
-	".git":         true,
-	"node_modules": true,
-	"vendor":       true,
-	"__pycache__":  true,
-	".venv":        true,
-	"venv":         true,
-	"target":       true,
-	"dist":         true,
-	"build":        true,
-	".dart_tool":   true,
+	".git":          true,
+	".m3tal-review": true,
+	"node_modules":  true,
+	"vendor":        true,
+	"__pycache__":   true,
+	".venv":         true,
+	"venv":          true,
+	"target":        true,
+	"dist":          true,
+	"build":         true,
+	".dart_tool":    true,
 }
 
 var knownManifests = map[string]bool{

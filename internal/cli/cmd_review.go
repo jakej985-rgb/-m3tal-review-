@@ -254,7 +254,7 @@ func runReviewCommand(commandArgs []string) error {
 		return err
 	}
 
-	if options.Base != "" {
+	if options.Base != "" || options.Unstaged {
 		rules = workingTreeRules(rules)
 	}
 	rules = filterRules(rules, options.Only, options.Skip)
@@ -291,6 +291,8 @@ func runReviewCommand(commandArgs []string) error {
 		ToolPaths:             options.ToolPaths,
 		Baseline:              options.Baseline,
 		WriteBaseline:         options.WriteBaseline,
+		Only:                  options.Only,
+		Skip:                  options.Skip,
 		Include:               options.Include,
 		Exclude:               options.Exclude,
 		SortBy:                options.SortBy,
@@ -304,7 +306,7 @@ func runReviewCommand(commandArgs []string) error {
 		StagedFiles:           stagedFiles,
 		UnanalyzedFiles:       unanalyzedFiles,
 		InitialFindings:       findings,
-		WorkingTreeDiff:       options.Base != "",
+		WorkingTreeDiff:       options.Base != "" || options.Unstaged,
 		Checks:                frameworkChecks,
 		Apps:                  appRuns,
 		Incomplete:            appIncomplete,

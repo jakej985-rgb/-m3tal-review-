@@ -2,6 +2,7 @@ package languages
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/analyzers"
@@ -28,11 +29,43 @@ func (a protocolAdapter) Metadata() planning.AnalyzerMetadata {
 	return a.meta
 }
 
+func embeddedVirtualExt(langID, langName string) string {
+	switch strings.ToLower(strings.TrimSpace(langID)) {
+	case "javascript", "js":
+		return ".js"
+	case "typescript", "ts":
+		return ".ts"
+	case "shell", "sh", "bash":
+		return ".sh"
+	case "python", "py":
+		return ".py"
+	}
+	switch strings.ToLower(strings.TrimSpace(langName)) {
+	case "javascript":
+		return ".js"
+	case "typescript":
+		return ".ts"
+	case "shell":
+		return ".sh"
+	case "python":
+		return ".py"
+	}
+	return ""
+}
+
 func (a protocolAdapter) Analyze(_ context.Context, req analyzers.Request) (analyzers.Result, error) {
 	pFiles := make([]protocol.File, 0, len(req.Files))
-	for _, f := range req.Files {
+	virtualToHost := make(map[string]string)
+	for i, f := range req.Files {
+		filePath := f.Path
+		if f.Region != nil {
+			if ext := embeddedVirtualExt(f.Region.LanguageID, f.Language); ext != "" {
+				filePath = fmt.Sprintf("%s.__embedded_%d%s", f.Path, i, ext)
+				virtualToHost[filePath] = f.Path
+			}
+		}
 		pFiles = append(pFiles, protocol.File{
-			Path:    f.Path,
+			Path:    filePath,
 			Status:  "modified",
 			Content: f.Content,
 		})
@@ -44,6 +77,15 @@ func (a protocolAdapter) Analyze(_ context.Context, req analyzers.Request) (anal
 	})
 	findings := make([]review.Finding, 0, len(out.Findings))
 	for _, f := range out.Findings {
+		hostFile, isEmbedded := virtualToHost[f.File]
+		if isEmbedded {
+			// Inline workflow/script regions are fragments, not standalone scripts
+			// with their own shebang / strict-mode preamble.
+			if f.Rule == "shell/slop/missing-strict-mode" {
+				continue
+			}
+			f.File = hostFile
+		}
 		findings = append(findings, review.Finding{
 			Rule:        f.Rule,
 			Category:    f.Category,
@@ -59,7 +101,11 @@ func (a protocolAdapter) Analyze(_ context.Context, req analyzers.Request) (anal
 	}
 	var errs []string
 	for _, u := range out.Unanalyzed {
-		errs = append(errs, u.File+": "+u.Reason)
+		file := u.File
+		if hostFile, ok := virtualToHost[file]; ok {
+			file = hostFile
+		}
+		errs = append(errs, file+": "+u.Reason)
 	}
 	for _, d := range out.Diagnostics {
 		if strings.EqualFold(d.Level, "error") {

@@ -408,6 +408,7 @@ func runMultiLangCheckCommand(args []string) error {
 	configKey := fmt.Sprintf("profile=%s;lang=%s;ambiguous_headers=%s", opts.Profile, strings.Join(opts.Language, ","), plan.AmbiguousHeaderPolicy)
 	rep := reg.RunPlan(context.Background(), plan, inv.Root, targetFiles, det, fws, configKey, cache)
 	_ = cache.Save(cachePath)
+	rep.Findings = review.ApplyFindingFilters("", rep.Findings, inv.Root, true)
 
 	unresolvedAmbiguous := unresolvedAmbiguousFiles(plan)
 	analyzersIncomplete := rep.Incomplete
