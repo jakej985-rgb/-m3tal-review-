@@ -27,6 +27,7 @@ type PatternRule struct {
 	Patterns            []LangPattern
 	FilePattern         *regexp.Regexp
 	SkipLine            *regexp.Regexp
+	SkipMatch           func(file, line, match string) bool
 	Raw                 bool
 	RawPatterns         []LangPattern
 	AnyLanguage         bool
@@ -93,6 +94,9 @@ func (r *PatternRule) CheckContext(ctx context.Context, diff string) []Finding {
 				if IsScannerPatternDefinition(lineText) {
 					continue
 				}
+				if r.SkipMatch != nil && r.SkipMatch(block.File, lineText, code[match[0]:match[1]]) {
+					continue
+				}
 				if r.SkipLine != nil && (r.SkipLine.MatchString(LineContentAt(code, match[0])) ||
 					r.SkipLine.MatchString(lineText)) {
 					continue
@@ -144,6 +148,9 @@ func (r *PatternRule) CheckContext(ctx context.Context, diff string) []Finding {
 					line := LineAtOffset(block.FirstLine, commentFree, match[0])
 					lineText := LineContentAt(block.Text, match[0])
 					if IsScannerPatternDefinition(lineText) {
+						continue
+					}
+					if r.SkipMatch != nil && r.SkipMatch(block.File, lineText, commentFree[match[0]:match[1]]) {
 						continue
 					}
 					if r.SkipLine != nil && (r.SkipLine.MatchString(LineContentAt(commentFree, match[0])) || r.SkipLine.MatchString(lineText)) {

@@ -88,11 +88,19 @@ func TestIsTestFileWordBoundaries(t *testing.T) {
 		"tests/test_auth.py",
 		"src/test/java/AuthTest.java",
 		"lib/widget_test.dart",
+		"provider_test.ts",
+		"sigv4_test.ts",
 	}
 	for _, p := range trueCases {
 		if !rulekit.IsTestFile(p) {
 			t.Errorf("IsTestFile(%q) = false, want true", p)
 		}
+	}
+	if !rulekit.IsTestOrFixtureFile("provider_test.ts") || !rulekit.IsTestOrFixtureFile("sigv4_test.ts") {
+		t.Error("expected IsTestOrFixtureFile to recognize Deno *_test.ts files")
+	}
+	if rulekit.IsTestOrFixtureFile("latest.ts") || rulekit.IsTestOrFixtureFile("attest.js") {
+		t.Error("expected IsTestOrFixtureFile not to match non-test *test.{ts,js} words")
 	}
 }
 

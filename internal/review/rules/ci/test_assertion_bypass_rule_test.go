@@ -209,4 +209,123 @@ new file mode 100644
 			t.Errorf("expected 0 findings for a guard inside a Go raw string, got %d", len(findings))
 		}
 	})
+
+	t.Run("allows defaulted bool option in test helper", func(t *testing.T) {
+		diff := `diff --git a/test/widget/shop_storage_usage_section_test.dart b/test/widget/shop_storage_usage_section_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/widget/shop_storage_usage_section_test.dart
+@@ -0,0 +1,14 @@
++Future<void> _pumpSection(
++  WidgetTester tester, {
++  required StorageUsage usage,
++  bool settle = true,
++}) async {
++  await tester.pumpWidget(MaterialApp(home: ShopStorageUsageSection(usage: usage)));
++  if (settle) {
++    await tester.pumpAndSettle();
++  }
++}
++`
+		if findings := rule.Check(diff); len(findings) != 0 {
+			t.Errorf("expected 0 findings for defaulted bool settle helper param, got %d: %+v", len(findings), findings)
+		}
+	})
+
+	t.Run("allows defaulted bool option in helper inside group", func(t *testing.T) {
+		diff := `diff --git a/test/widget/shop_storage_usage_section_test.dart b/test/widget/shop_storage_usage_section_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/widget/shop_storage_usage_section_test.dart
+@@ -0,0 +1,15 @@
++void main() {
++  group('storage section', () {
++    Future<void> pumpSection(
++      WidgetTester tester, {
++      bool settle = true,
++    }) async {
++      await tester.pumpWidget(const SizedBox());
++      if (settle) {
++        await tester.pumpAndSettle();
++      }
++    }
++  });
++}
++`
+		if findings := rule.Check(diff); len(findings) != 0 {
+			t.Errorf("expected 0 findings for helper inside group, got %d: %+v", len(findings), findings)
+		}
+	})
+
+	t.Run("allows required bool helper param wrapping pump only", func(t *testing.T) {
+		diff := `diff --git a/test/widget/helper_test.dart b/test/widget/helper_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/widget/helper_test.dart
+@@ -0,0 +1,9 @@
++Future<void> pumpSection(WidgetTester tester, {required bool settle}) async {
++  await tester.pumpWidget(const SizedBox());
++  if (settle) {
++    await tester.pumpAndSettle();
++  }
++}
++`
+		if findings := rule.Check(diff); len(findings) != 0 {
+			t.Errorf("expected 0 findings for bool param wrapping pump-only body, got %d: %+v", len(findings), findings)
+		}
+	})
+
+	t.Run("still flags non-defaulted bool param wrapping assertions", func(t *testing.T) {
+		diff := `diff --git a/test/unit/helper_test.dart b/test/unit/helper_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/unit/helper_test.dart
+@@ -0,0 +1,9 @@
++Future<void> verifyGating(bool isGated) async {
++  if (isGated) {
++    expect(actual, isTrue);
++  }
++}
++`
+		if findings := rule.Check(diff); len(findings) == 0 {
+			t.Fatalf("expected finding for non-defaulted bool param wrapping expect")
+		}
+	})
+
+	t.Run("still flags null check guard in helper", func(t *testing.T) {
+		diff := `diff --git a/test/unit/helper_test.dart b/test/unit/helper_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/unit/helper_test.dart
+@@ -0,0 +1,9 @@
++void verifyResult(Result? result) {
++  if (result != null) {
++    expect(result.ok, isTrue);
++  }
++}
++`
+		if findings := rule.Check(diff); len(findings) == 0 {
+			t.Fatalf("expected finding for null check wrapping expect in helper")
+		}
+	})
+
+	t.Run("still flags local settle var inside testWidgets", func(t *testing.T) {
+		diff := `diff --git a/test/widget/section_test.dart b/test/widget/section_test.dart
+new file mode 100644
+--- /dev/null
++++ b/test/widget/section_test.dart
+@@ -0,0 +1,10 @@
++void main() {
++  testWidgets('renders', (tester) async {
++    final settle = shouldSettle();
++    if (settle) {
++      await tester.pumpAndSettle();
++    }
++  });
++}
++`
+		if findings := rule.Check(diff); len(findings) == 0 {
+			t.Fatalf("expected finding for local settle guard inside testWidgets")
+		}
+	})
 }

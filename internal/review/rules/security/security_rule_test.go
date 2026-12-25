@@ -129,6 +129,10 @@ func TestSecurityRuleIgnoresNonSecrets(t *testing.T) {
 		{"token type", "lexer.go", `TokenType = "ident_token"`},
 		{"token count", "stats.go", `token_count = "100000000"`},
 		{"max tokens", "params.go", `max_tokens = "204800000"`},
+		{"deno test file secretKey", "provider_test.ts", `const secretKey = "test-secret-key";`},
+		{"deno test file aws sigv4", "sigv4_test.ts", `const secretAccessKey = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";`},
+		{"aws sigv4 vector in non-test file", "sigv4.ts", `const secretAccessKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";`},
+		{"aws access key vector in non-test file", "sigv4.ts", `const accessKeyId = "AKIAIOSFODNN7EXAMPLE";`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -136,5 +140,23 @@ func TestSecurityRuleIgnoresNonSecrets(t *testing.T) {
 				t.Fatalf("Check() returned findings, want none: %+v", findings)
 			}
 		})
+	}
+}
+
+func TestSecurityRuleMarkdownProseVsFencedCode(t *testing.T) {
+	proseDiff := credentialDiff("docs/media-storage.md", `**Secret**: `+"`"+`MEDIA_SIGNING_SECRET`+"`"+` — password: "must be rotated regularly"`)
+	if findings := (SecurityRule{}).Check(proseDiff); len(findings) != 0 {
+		t.Fatalf("expected 0 findings for markdown prose, got %+v", findings)
+	}
+
+	fencedDiff := "diff --git a/docs/media-storage.md b/docs/media-storage.md\n--- a/docs/media-storage.md\n+++ b/docs/media-storage.md\n@@ -0,0 +1,5 @@\n" +
+		"+# Example\n+\n+```ts\n+apiKey = \"real-secret-value-1234\";\n+```\n"
+	if findings := (SecurityRule{}).Check(fencedDiff); len(findings) != 1 {
+		t.Fatalf("expected 1 finding for secret in markdown fenced code block, got %+v", findings)
+	}
+
+	latestDiff := credentialDiff("latest.ts", `secretKey = "real-secret-value";`)
+	if findings := (SecurityRule{}).Check(latestDiff); len(findings) != 1 {
+		t.Fatalf("expected 1 finding for latest.ts (not a test file), got %+v", findings)
 	}
 }

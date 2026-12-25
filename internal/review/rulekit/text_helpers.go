@@ -65,9 +65,11 @@ func IsTestOrFixtureFile(file string) bool {
 	}
 	for _, suffix := range []string{
 		"_test.go", "_test.py", "_test.rb", "_test.java", "_test.kt",
-		"_test.rs", "_test.c", "_test.cpp", "_test.cc",
-		".test.js", ".test.ts", ".test.jsx", ".test.tsx",
-		".spec.js", ".spec.ts", ".spec.jsx", ".spec.tsx",
+		"_test.rs", "_test.c", "_test.cpp", "_test.cc", "_test.dart",
+		"_test.js", "_test.ts", "_test.jsx", "_test.tsx", "_test.mjs", "_test.cjs",
+		".test.js", ".test.ts", ".test.jsx", ".test.tsx", ".test.mjs", ".test.cjs",
+		".spec.js", ".spec.ts", ".spec.jsx", ".spec.tsx", ".spec.mjs", ".spec.cjs",
+		"_tests.java", "_tests.kt", "_tests.cs",
 	} {
 		if strings.HasSuffix(base, suffix) {
 			return true

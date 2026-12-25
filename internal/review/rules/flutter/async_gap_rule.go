@@ -138,33 +138,232 @@ func getActiveReceivers(cumulativeProvenReceivers map[string]bool, guardStack []
 	return activeReceivers
 }
 
-func (r AsyncGapRule) checkConditionSinks(currLine string, currLineNum, awaitLineNum int, activeReceivers map[string]bool, block rulekit.SourceBlock, seen map[string]bool) *rulekit.Finding {
-	openIdx := strings.Index(currLine, "if")
-	if openIdx < 0 {
-		return nil
+func mergeReceivers(a, b map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(a)+len(b))
+	for k, v := range a {
+		if v {
+			out[k] = true
+		}
 	}
-	parenStart := strings.Index(currLine[openIdx:], "(")
-	if parenStart < 0 {
-		return nil
+	for k, v := range b {
+		if v {
+			out[k] = true
+		}
 	}
-	parenStart += openIdx
-	parenDepth := 0
-	parenEnd := -1
-	for idx := parenStart; idx < len(currLine); idx++ {
-		if currLine[idx] == '(' {
-			parenDepth++
-		} else if currLine[idx] == ')' {
-			parenDepth--
-			if parenDepth == 0 {
-				parenEnd = idx
-				break
+	return out
+}
+
+// splitSingleStatement splits afterParen at the first ';' at paren/brace/bracket
+// depth 0 outside string literals and comments.
+func splitSingleStatement(s string) (stmt, trailing string, hasSemi bool) {
+	paren, brace, bracket := 0, 0, 0
+	inQuote := false
+	var quoteChar byte
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote {
+			if ch == '\\' {
+				i++
+				continue
+			}
+			if ch == quoteChar {
+				inQuote = false
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = true
+			quoteChar = ch
+			continue
+		}
+		if ch == '/' && i+1 < len(s) && s[i+1] == '/' {
+			return s[:i], "", false
+		}
+		if ch == '/' && i+1 < len(s) && s[i+1] == '*' {
+			if end := strings.Index(s[i+2:], "*/"); end >= 0 {
+				i = i + 2 + end + 1
+				continue
+			}
+			return s[:i], "", false
+		}
+		switch ch {
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '{':
+			brace++
+		case '}':
+			if brace > 0 {
+				brace--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case ';':
+			if paren == 0 && brace == 0 && bracket == 0 {
+				return s[:i+1], s[i+1:], true
 			}
 		}
 	}
-	if parenEnd == -1 {
+	return s, "", false
+}
+
+// splitBracedBlock splits a line starting with '{' at the matching '}' if it
+// closes on the same line.
+func splitBracedBlock(s string) (inner, trailing string, closed bool) {
+	depth := 0
+	inQuote := false
+	var quoteChar byte
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote {
+			if ch == '\\' {
+				i++
+				continue
+			}
+			if ch == quoteChar {
+				inQuote = false
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = true
+			quoteChar = ch
+			continue
+		}
+		if ch == '/' && i+1 < len(s) && s[i+1] == '/' {
+			break
+		}
+		if ch == '{' {
+			depth++
+		} else if ch == '}' {
+			depth--
+			if depth == 0 {
+				return s[1:i], s[i+1:], true
+			}
+		}
+	}
+	return s, "", false
+}
+
+func countBraceDelta(s string) (delta int) {
+	inQuote := false
+	var quoteChar byte
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inQuote {
+			if ch == '\\' {
+				i++
+				continue
+			}
+			if ch == quoteChar {
+				inQuote = false
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = true
+			quoteChar = ch
+			continue
+		}
+		if ch == '/' && i+1 < len(s) && s[i+1] == '/' {
+			break
+		}
+		if ch == '{' {
+			delta++
+		} else if ch == '}' {
+			delta--
+		}
+	}
+	return delta
+}
+
+func (r AsyncGapRule) checkSegmentForSink(
+	segment string,
+	fullLine string,
+	currLineNum int,
+	awaitLineNum int,
+	receivers map[string]bool,
+	block rulekit.SourceBlock,
+	seen map[string]bool,
+) *rulekit.Finding {
+	trimmed := stripTrailingComment(segment)
+	if trimmed == "" {
 		return nil
 	}
-	cond := currLine[parenStart+1 : parenEnd]
+	if isCallProtectedByReceivers(trimmed, receivers) {
+		return nil
+	}
+	if mountedTernaryRe.MatchString(trimmed) {
+		return nil
+	}
+	if !(block.AddedLines[currLineNum] || block.AddedLines[awaitLineNum]) {
+		return nil
+	}
+	matchedOp := ""
+	if setStateRe.MatchString(trimmed) {
+		matchedOp = "setState()"
+	} else if m := contextUseRe.FindString(trimmed); m != "" {
+		matchedOp = m
+	} else if m := controllerRe.FindString(trimmed); m != "" {
+		matchedOp = strings.TrimSuffix(m, "(")
+	}
+	if matchedOp == "" {
+		return nil
+	}
+	key := fmt.Sprintf("%s:%d:%s", block.File, currLineNum, matchedOp)
+	if seen[key] {
+		return nil
+	}
+	seen[key] = true
+	msg := fmt.Sprintf(
+		"%s called across async gap (after await on line %d) without checking if (!mounted) or if (!context.mounted); throws if widget unmounts during async operation",
+		matchedOp, awaitLineNum,
+	)
+	remediation := "Add 'if (!mounted) return;' (or 'if (!context.mounted) return;') immediately after the await statement."
+	return &rulekit.Finding{
+		Rule:        "unmounted-async-gap",
+		Severity:    "high",
+		Category:    "quality",
+		File:        block.File,
+		Line:        currLineNum,
+		Message:     msg,
+		Remediation: remediation,
+		Confidence:  "High",
+		Snippet:     strings.TrimSpace(fullLine),
+		Explanation: &model.FindingExplanation{
+			RuleRationale:   "Calling setState, BuildContext, or controllers after an asynchronous operation when the widget has been unmounted causes runtime exceptions.",
+			EvidenceSummary: fmt.Sprintf("%s invoked across async boundary without mounted guard.", matchedOp),
+			EvidenceKind:    "async-boundary",
+			EvidenceSteps: []model.ExplainedStep{
+				{
+					StepNumber: 1,
+					Kind:       "source",
+					Location:   fmt.Sprintf("%s:%d", block.File, awaitLineNum),
+					Statement:  "Asynchronous await operation suspends execution",
+				},
+				{
+					StepNumber: 2,
+					Kind:       "sink",
+					Location:   fmt.Sprintf("%s:%d", block.File, currLineNum),
+					Statement:  fmt.Sprintf("%s called without verifying widget is still mounted", matchedOp),
+				},
+			},
+		},
+	}
+}
+
+func (r AsyncGapRule) checkConditionSinks(currLine string, currLineNum, awaitLineNum int, activeReceivers map[string]bool, block rulekit.SourceBlock, seen map[string]bool) *rulekit.Finding {
+	cond, _, ok := extractIfCondition(currLine)
+	if !ok {
+		return nil
+	}
 
 	condReceivers := make(map[string]bool, len(activeReceivers))
 	for k, v := range activeReceivers {
@@ -404,6 +603,7 @@ func (r AsyncGapRule) checkBlock(block rulekit.SourceBlock, seen map[string]bool
 		}
 
 		var guardStack []guardScope
+		var pendingSingleStmtRecs map[string]bool
 		cumulativeProvenReceivers := make(map[string]bool)
 		scopeBraceDepth := 0
 
@@ -425,46 +625,35 @@ func (r AsyncGapRule) checkBlock(block rulekit.SourceBlock, seen map[string]bool
 			}
 		}
 
-		for j := stmtEnd + 1; j < end; j++ {
-			currLine := lines[j]
-			currLineNum := block.FirstLine + j
-
-			// If a new method or top-level declaration begins, break
-			if methodDeclRe.MatchString(currLine) || topLevelDeclRe.MatchString(currLine) {
-				break
-			}
-
-			// Check for unconditional early exit of unmounted path
-			if isExit, proven := getUnconditionalEarlyExitReceivers(lines, j); isExit {
-				for k, v := range proven {
-					if v {
-						cumulativeProvenReceivers[k] = true
+		updateDepths := func(s string, pushRecs map[string]bool) {
+			inQuote := false
+			var quoteChar byte
+			for idx := 0; idx < len(s); idx++ {
+				ch := s[idx]
+				if inQuote {
+					if ch == '\\' {
+						idx++
+						continue
 					}
+					if ch == quoteChar {
+						inQuote = false
+					}
+					continue
 				}
-				if cumulativeProvenReceivers["this"] {
+				if ch == '"' || ch == '\'' {
+					inQuote = true
+					quoteChar = ch
+					continue
+				}
+				if ch == '/' && idx+1 < len(s) && s[idx+1] == '/' {
 					break
 				}
-			}
-
-			// Check for entering positive guard branch: if (mounted && ...) {
-			var pendingGuardRecs map[string]bool
-			isGuardLine := false
-			if safe, recs := isSafePositiveMountedGuard(currLine); safe && strings.Contains(currLine, "{") {
-				isGuardLine = true
-				currentActive := getActiveReceivers(cumulativeProvenReceivers, guardStack)
-				if f := r.checkConditionSinks(currLine, currLineNum, lineNum, currentActive, block, seen); f != nil {
-					findings = append(findings, *f)
-				}
-				pendingGuardRecs = recs
-			}
-
-			for _, ch := range currLine {
 				if ch == '{' {
 					runningBraceDepth++
 					scopeBraceDepth++
-					if pendingGuardRecs != nil {
-						guardStack = append(guardStack, guardScope{braceDepth: scopeBraceDepth, receivers: pendingGuardRecs})
-						pendingGuardRecs = nil
+					if pushRecs != nil {
+						guardStack = append(guardStack, guardScope{braceDepth: scopeBraceDepth, receivers: pushRecs})
+						pushRecs = nil
 					}
 				} else if ch == '}' {
 					runningBraceDepth--
@@ -474,10 +663,138 @@ func (r AsyncGapRule) checkBlock(block rulekit.SourceBlock, seen map[string]bool
 					}
 				}
 			}
+		}
 
-			if isGuardLine {
+		for j := stmtEnd + 1; j < end; j++ {
+			currLine := lines[j]
+			currLineNum := block.FirstLine + j
+
+			// If a new method or top-level declaration begins, break
+			if methodDeclRe.MatchString(currLine) || topLevelDeclRe.MatchString(currLine) {
+				break
+			}
+
+			// Handle pending single-statement guard from a previous braceless `if (mounted)` line
+			if pendingSingleStmtRecs != nil {
+				trimmedLine := strings.TrimSpace(currLine)
+				if trimmedLine == "" || strings.HasPrefix(trimmedLine, "//") || strings.HasPrefix(trimmedLine, "/*") || strings.HasPrefix(trimmedLine, "*") {
+					continue
+				}
+				recs := pendingSingleStmtRecs
+				pendingSingleStmtRecs = nil
+				currentActive := getActiveReceivers(cumulativeProvenReceivers, guardStack)
+				guarded := mergeReceivers(currentActive, recs)
+				if strings.HasPrefix(trimmedLine, "{") {
+					inner, trailing, closed := splitBracedBlock(trimmedLine)
+					if closed {
+						if f := r.checkSegmentForSink(inner, currLine, currLineNum, lineNum, guarded, block, seen); f != nil {
+							findings = append(findings, *f)
+							break
+						}
+						if f := r.checkSegmentForSink(trailing, currLine, currLineNum, lineNum, currentActive, block, seen); f != nil {
+							findings = append(findings, *f)
+							break
+						}
+						updateDepths(currLine, nil)
+						if runningBraceDepth < enclosingFuncDepth {
+							break
+						}
+					} else {
+						updateDepths(currLine, recs)
+					}
+					continue
+				}
+				stmt, trailing, hasSemi := splitSingleStatement(currLine)
+				if f := r.checkSegmentForSink(stmt, currLine, currLineNum, lineNum, guarded, block, seen); f != nil {
+					findings = append(findings, *f)
+					break
+				}
+				updateDepths(stmt, recs)
+				if !hasSemi && countBraceDelta(stmt) <= 0 {
+					pendingSingleStmtRecs = recs
+				}
+				if trailing != "" {
+					if f := r.checkSegmentForSink(trailing, currLine, currLineNum, lineNum, getActiveReceivers(cumulativeProvenReceivers, guardStack), block, seen); f != nil {
+						findings = append(findings, *f)
+						break
+					}
+					updateDepths(trailing, nil)
+				}
+				if runningBraceDepth < enclosingFuncDepth {
+					break
+				}
 				continue
 			}
+
+			// Check for unconditional early exit of unmounted/disposed path
+			if isExit, proven := getUnconditionalEarlyExitReceivers(lines, j); isExit {
+				for k, v := range proven {
+					if v {
+						cumulativeProvenReceivers[k] = true
+					}
+				}
+				if cumulativeProvenReceivers["this"] && cumulativeProvenReceivers["context"] {
+					break
+				}
+			}
+
+			// Check for positive guard branch: if (mounted && ...) { ... } or braceless if (mounted) ...
+			if safe, recs, afterParen := parsePositiveMountedGuard(currLine); safe {
+				currentActive := getActiveReceivers(cumulativeProvenReceivers, guardStack)
+				if f := r.checkConditionSinks(currLine, currLineNum, lineNum, currentActive, block, seen); f != nil {
+					findings = append(findings, *f)
+					break
+				}
+				trimmedAfter := stripTrailingComment(afterParen)
+				guarded := mergeReceivers(currentActive, recs)
+				if strings.HasPrefix(trimmedAfter, "{") {
+					inner, trailing, closed := splitBracedBlock(trimmedAfter)
+					if closed {
+						if f := r.checkSegmentForSink(inner, currLine, currLineNum, lineNum, guarded, block, seen); f != nil {
+							findings = append(findings, *f)
+							break
+						}
+						if f := r.checkSegmentForSink(trailing, currLine, currLineNum, lineNum, currentActive, block, seen); f != nil {
+							findings = append(findings, *f)
+							break
+						}
+						updateDepths(currLine, nil)
+						if runningBraceDepth < enclosingFuncDepth {
+							break
+						}
+					} else {
+						updateDepths(currLine, recs)
+					}
+					continue
+				}
+				if trimmedAfter != "" {
+					stmt, trailing, hasSemi := splitSingleStatement(afterParen)
+					if f := r.checkSegmentForSink(stmt, currLine, currLineNum, lineNum, guarded, block, seen); f != nil {
+						findings = append(findings, *f)
+						break
+					}
+					updateDepths(stmt, recs)
+					if !hasSemi && countBraceDelta(stmt) <= 0 {
+						pendingSingleStmtRecs = recs
+					}
+					if trailing != "" {
+						if f := r.checkSegmentForSink(trailing, currLine, currLineNum, lineNum, getActiveReceivers(cumulativeProvenReceivers, guardStack), block, seen); f != nil {
+							findings = append(findings, *f)
+							break
+						}
+						updateDepths(trailing, nil)
+					}
+					if runningBraceDepth < enclosingFuncDepth {
+						break
+					}
+					continue
+				}
+				// Next-line braceless guard: e.g. `if (mounted)\n  setState(...);`
+				pendingSingleStmtRecs = recs
+				continue
+			}
+
+			updateDepths(currLine, nil)
 
 			// Stop only when the enclosing function or callback boundary exits
 			if runningBraceDepth < enclosingFuncDepth {
@@ -487,72 +804,9 @@ func (r AsyncGapRule) checkBlock(block rulekit.SourceBlock, seen map[string]bool
 			// Active receivers is union of proven receivers and active guard scopes
 			activeReceivers := getActiveReceivers(cumulativeProvenReceivers, guardStack)
 
-			if isCallProtectedByReceivers(currLine, activeReceivers) {
-				continue
-			}
-
-			// Single-line ternary guard: mounted ? ... : ...
-			if mountedTernaryRe.MatchString(currLine) {
-				continue
-			}
-
-			// Unprotected call check
-			if block.AddedLines[currLineNum] || block.AddedLines[lineNum] {
-				matchedOp := ""
-				if setStateRe.MatchString(currLine) {
-					matchedOp = "setState()"
-				} else if m := contextUseRe.FindString(currLine); m != "" {
-					matchedOp = m
-				} else if m := controllerRe.FindString(currLine); m != "" {
-					matchedOp = strings.TrimSuffix(m, "(")
-				}
-
-				if matchedOp != "" {
-					key := fmt.Sprintf("%s:%d:%s", block.File, currLineNum, matchedOp)
-					if seen[key] {
-						continue
-					}
-					seen[key] = true
-
-					msg := fmt.Sprintf(
-						"%s called across async gap (after await on line %d) without checking if (!mounted) or if (!context.mounted); throws if widget unmounts during async operation",
-						matchedOp, lineNum,
-					)
-					remediation := "Add 'if (!mounted) return;' (or 'if (!context.mounted) return;') immediately after the await statement."
-
-					finding := rulekit.Finding{
-						Rule:        "unmounted-async-gap",
-						Severity:    "high",
-						Category:    "quality",
-						File:        block.File,
-						Line:        currLineNum,
-						Message:     msg,
-						Remediation: remediation,
-						Confidence:  "High",
-						Snippet:     strings.TrimSpace(currLine),
-						Explanation: &model.FindingExplanation{
-							RuleRationale:   "Calling setState, BuildContext, or controllers after an asynchronous operation when the widget has been unmounted causes runtime exceptions.",
-							EvidenceSummary: fmt.Sprintf("%s invoked across async boundary without mounted guard.", matchedOp),
-							EvidenceKind:    "async-boundary",
-							EvidenceSteps: []model.ExplainedStep{
-								{
-									StepNumber: 1,
-									Kind:       "source",
-									Location:   fmt.Sprintf("%s:%d", block.File, lineNum),
-									Statement:  "Asynchronous await operation suspends execution",
-								},
-								{
-									StepNumber: 2,
-									Kind:       "sink",
-									Location:   fmt.Sprintf("%s:%d", block.File, currLineNum),
-									Statement:  fmt.Sprintf("%s called without verifying widget is still mounted", matchedOp),
-								},
-							},
-						},
-					}
-					findings = append(findings, finding)
-					break
-				}
+			if f := r.checkSegmentForSink(currLine, currLine, currLineNum, lineNum, activeReceivers, block, seen); f != nil {
+				findings = append(findings, *f)
+				break
 			}
 		}
 		processBraces(awaitPos, len(line))

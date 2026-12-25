@@ -1227,3 +1227,157 @@ new file mode 100644
 		t.Fatalf("expected 1 finding for Navigator.pop across await with arrow expression, got %d: %+v", len(findings), findings)
 	}
 }
+
+func TestAsyncGapRule_DisposedGuardInRiverpodAsyncNotifier(t *testing.T) {
+	guardedDiff := `diff --git a/lib/upload_queue_controller.dart b/lib/upload_queue_controller.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/upload_queue_controller.dart
+@@ -0,0 +1,12 @@
++class UploadQueueController extends AsyncNotifier<List<Item>> {
++  bool _disposed = false;
++
++  Future<bool> retry(String id) async {
++    await uploader.retry(id);
++    if (_disposed) return false;
++    ref.read(uploadStatsProvider.notifier).refresh();
++    return true;
++  }
++}
++`
+	rule := AsyncGapRule{}
+	if findings := rule.Check(guardedDiff); len(findings) != 0 {
+		t.Fatalf("expected 0 findings when guarded by if (_disposed) return false;, got %d: %+v", len(findings), findings)
+	}
+
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "unguarded ref.read",
+			body: `    await uploader.retry(id);
+    ref.read(uploadStatsProvider.notifier).refresh();`,
+		},
+		{
+			name: "conjunction with unrelated condition",
+			body: `    await uploader.retry(id);
+    if (other && _disposed) return false;
+    ref.read(uploadStatsProvider.notifier).refresh();`,
+		},
+		{
+			name: "if _disposed without exit",
+			body: `    await uploader.retry(id);
+    if (_disposed) { log('disposed'); }
+    ref.read(uploadStatsProvider.notifier).refresh();`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			diff := "diff --git a/lib/upload_queue_controller.dart b/lib/upload_queue_controller.dart\n" +
+				"new file mode 100644\n--- /dev/null\n+++ b/lib/upload_queue_controller.dart\n" +
+				"@@ -0,0 +1,9 @@\n+class UploadQueueController extends AsyncNotifier<List<Item>> {\n+  bool _disposed = false;\n+  Future<bool> retry(String id) async {\n"
+			for _, l := range strings.Split(tc.body, "\n") {
+				diff += "+" + l + "\n"
+			}
+			diff += "+    return true;\n+  }\n+}\n"
+			if findings := rule.Check(diff); len(findings) != 1 {
+				t.Fatalf("expected 1 finding for %s, got %d: %+v", tc.name, len(findings), findings)
+			}
+		})
+	}
+}
+
+func TestAsyncGapRule_InlineAndBracelessMountedGuards(t *testing.T) {
+	rule := AsyncGapRule{}
+
+	safeCases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "inline arrow setState",
+			body: `    await api.fetch();
+    if (mounted) setState(() => _loading = false);`,
+		},
+		{
+			name: "inline block closure setState",
+			body: `    await api.fetch();
+    if (mounted) setState(() {
+      _loading = false;
+    });`,
+		},
+		{
+			name: "next-line braceless setState",
+			body: `    await api.fetch();
+    if (mounted)
+      setState(() => _loading = false);`,
+		},
+		{
+			name: "inline notifyIf does not trigger false guard",
+			body: `    await api.fetch();
+    if (mounted) setState(() => _ready = true);`,
+		},
+	}
+	for _, tc := range safeCases {
+		t.Run("safe/"+tc.name, func(t *testing.T) {
+			diff := "diff --git a/lib/page.dart b/lib/page.dart\nnew file mode 100644\n--- /dev/null\n+++ b/lib/page.dart\n@@ -0,0 +1,12 @@\n+class _PageState extends State<Page> {\n+  Future<void> load() async {\n"
+			for _, l := range strings.Split(tc.body, "\n") {
+				diff += "+" + l + "\n"
+			}
+			diff += "+  }\n+}\n"
+			if findings := rule.Check(diff); len(findings) != 0 {
+				t.Fatalf("expected 0 findings for %s, got %d: %+v", tc.name, len(findings), findings)
+			}
+		})
+	}
+
+	unsafeCases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "trailing unguarded setState on next line after inline",
+			body: `    await api.fetch();
+    if (mounted) setState(() => _loading = false);
+    setState(() {});`,
+		},
+		{
+			name: "trailing unguarded setState on same line after semicolon",
+			body: `    await api.fetch();
+    if (mounted) foo(); setState(() {});`,
+		},
+		{
+			name: "trailing unguarded setState after inline closure block",
+			body: `    await api.fetch();
+    if (mounted) setState(() {
+      _loading = false;
+    });
+    setState(() {});`,
+		},
+		{
+			name: "trailing unguarded setState after next-line braceless",
+			body: `    await api.fetch();
+    if (mounted)
+      setState(() => _loading = false);
+    setState(() {});`,
+		},
+		{
+			name: "wrong receiver context.mounted guarding setState",
+			body: `    await api.fetch();
+    if (context.mounted) setState(() => _loading = false);`,
+		},
+	}
+	for _, tc := range unsafeCases {
+		t.Run("unsafe/"+tc.name, func(t *testing.T) {
+			diff := "diff --git a/lib/page.dart b/lib/page.dart\nnew file mode 100644\n--- /dev/null\n+++ b/lib/page.dart\n@@ -0,0 +1,14 @@\n+class _PageState extends State<Page> {\n+  Future<void> load() async {\n"
+			for _, l := range strings.Split(tc.body, "\n") {
+				diff += "+" + l + "\n"
+			}
+			diff += "+  }\n+}\n"
+			if findings := rule.Check(diff); len(findings) != 1 {
+				t.Fatalf("expected 1 finding for %s, got %d: %+v", tc.name, len(findings), findings)
+			}
+		})
+	}
+}

@@ -144,6 +144,10 @@ func (r SQLiRule) CheckContext(ctx context.Context, diff string) []rulekit.Findi
 				if safeGoLines[rulekit.LineAtOffset(1, search, match[0])] {
 					continue
 				}
+				if (fileLanguage == language.LanguageJavaScript || fileLanguage == language.LanguageTypeScript) &&
+					isSafeJSTSSQLMatch(block.Text, match[0]) {
+					continue
+				}
 				line := rulekit.LineAtOffset(block.FirstLine, search, match[0])
 				key := block.File + ":" + strconv.Itoa(line)
 				if seen[key] {

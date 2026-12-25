@@ -142,3 +142,153 @@ func TestSQLiRuleFindsCSharpJavaPHP(t *testing.T) {
 		t.Fatalf("php findings = %+v; want 1", got)
 	}
 }
+
+func TestSQLiRule_JSTSSafeGuardsAndUnsafeQueries(t *testing.T) {
+	safeCases := []struct {
+		name string
+		file string
+		body string
+	}{
+		{
+			name: "inline literal union parameter",
+			file: "scripts/sql_suite.ts",
+			body: "async function setRole(client: any, role: \"anon\" | \"authenticated\" | \"service_role\") {\n" +
+				"  await client.query(`SET LOCAL ROLE ${role}`);\n" +
+				"}\n",
+		},
+		{
+			name: "type alias literal union",
+			file: "scripts/edge_suite.ts",
+			body: "type PgRole = \"anon\" | \"authenticated\" | \"service_role\";\n" +
+				"async function setRole(client: any, role: PgRole) {\n" +
+				"  await client.query(\"SET LOCAL ROLE \" + role);\n" +
+				"}\n",
+		},
+		{
+			name: "anchored regex guard with throw",
+			file: "scripts/apply_migrations.ts",
+			body: "async function dropSchema(client: any, schema: string) {\n" +
+				"  if (!/^[a-z_][a-z0-9_]*$/.test(schema)) throw new Error(\"bad schema\");\n" +
+				"  await client.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);\n" +
+				"}\n",
+		},
+		{
+			name: "const regex guard with process.exit",
+			file: "scripts/apply_migrations.ts",
+			body: "const IDENT_RE = /^[a-z_][a-z0-9_]*$/;\n" +
+				"async function createDb(client: any, dbName: string) {\n" +
+				"  if (!IDENT_RE.test(dbName)) process.exit(1);\n" +
+				"  await client.query(`CREATE DATABASE ${dbName}`);\n" +
+				"}\n",
+		},
+		{
+			name: "static Set allowlist guard",
+			file: "scripts/edge_suite.ts",
+			body: "const ROLES = new Set([\"anon\", \"authenticated\"]);\n" +
+				"async function run(client: any, role: string) {\n" +
+				"  if (!ROLES.has(role)) throw new Error(\"invalid\");\n" +
+				"  await client.query(`SET LOCAL ROLE ${role}`);\n" +
+				"}\n",
+		},
+		{
+			name: "for-of static literal array loop",
+			file: "scripts/sql_suite.ts",
+			body: "async function run(client: any) {\n" +
+				"  for (const role of [\"anon\", \"authenticated\"] as const) {\n" +
+				"    await client.query(`SET LOCAL ROLE ${role}`);\n" +
+				"  }\n" +
+				"}\n",
+		},
+		{
+			name: "static literal ternary",
+			file: "scripts/edge_suite.ts",
+			body: "async function run(client: any, isAdmin: boolean) {\n" +
+				"  await client.query(`SET LOCAL ROLE ${isAdmin ? \"service_role\" : \"authenticated\"}`);\n" +
+				"}\n",
+		},
+		{
+			name: "file-local assert validator helper",
+			file: "scripts/apply_migrations.ts",
+			body: "function assertSafeIdent(ident: string) {\n" +
+				"  if (!/^[a-z_][a-z0-9_]*$/.test(ident)) throw new Error(\"bad\");\n" +
+				"}\n" +
+				"async function run(client: any, schema: string) {\n" +
+				"  assertSafeIdent(schema);\n" +
+				"  await client.query(`CREATE SCHEMA ${schema}`);\n" +
+				"}\n",
+		},
+		{
+			name: "file-local returning validator helper",
+			file: "scripts/apply_migrations.ts",
+			body: "function safeIdent(ident: string): string {\n" +
+				"  if (!/^[a-z_][a-z0-9_]*$/.test(ident)) throw new Error(\"bad\");\n" +
+				"  return ident;\n" +
+				"}\n" +
+				"async function run(client: any, schema: string) {\n" +
+				"  await client.query(`CREATE SCHEMA ${safeIdent(schema)}`);\n" +
+				"}\n",
+		},
+	}
+
+	for _, tc := range safeCases {
+		t.Run("safe/"+tc.name, func(t *testing.T) {
+			diff := "diff --git a/" + tc.file + " b/" + tc.file + "\n--- a/" + tc.file + "\n+++ b/" + tc.file + "\n@@ -0,0 +1," + strconv.Itoa(strings.Count(tc.body, "\n")) + " @@\n"
+			for _, l := range strings.Split(strings.TrimSuffix(tc.body, "\n"), "\n") {
+				diff += "+" + l + "\n"
+			}
+			if got := (SQLiRule{}).Check(diff); len(got) != 0 {
+				t.Fatalf("expected 0 findings for %s, got %+v", tc.name, got)
+			}
+		})
+	}
+
+	unsafeCases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "unvalidated interpolation",
+			body: "async function q(db: any, uid: string) {\n  await db.query(`SELECT * FROM users WHERE id = ${uid}`);\n}\n",
+		},
+		{
+			name: "unanchored regex",
+			body: "async function q(db: any, name: string) {\n  if (!/[a-z]+/.test(name)) throw new Error();\n  await db.query(`SELECT * FROM ${name}`);\n}\n",
+		},
+		{
+			name: "multiline regex flag",
+			body: "async function q(db: any, name: string) {\n  if (!/^[a-z_]+$/m.test(name)) throw new Error();\n  await db.query(`SELECT * FROM ${name}`);\n}\n",
+		},
+		{
+			name: "wildcard regex",
+			body: "async function q(db: any, name: string) {\n  if (!/^.+$/.test(name)) throw new Error();\n  await db.query(`SELECT * FROM ${name}`);\n}\n",
+		},
+		{
+			name: "negated char class regex",
+			body: "async function q(db: any, name: string) {\n  if (!/^[^;]+$/.test(name)) throw new Error();\n  await db.query(`SELECT * FROM ${name}`);\n}\n",
+		},
+		{
+			name: "guard logs instead of throwing",
+			body: "async function q(db: any, name: string) {\n  if (!/^[a-z_]+$/.test(name)) console.log('bad');\n  await db.query(`SELECT * FROM ${name}`);\n}\n",
+		},
+		{
+			name: "variable reassigned after guard",
+			body: "async function q(db: any, schema: string, req: any) {\n  if (!/^[a-z_]+$/.test(schema)) throw new Error();\n  schema = req.query.s;\n  await db.query(`DROP SCHEMA ${schema}`);\n}\n",
+		},
+		{
+			name: "mixed safe and unsafe interpolations",
+			body: "async function q(db: any, role: \"anon\" | \"authenticated\", uid: string) {\n  await db.query(`SET LOCAL ROLE ${role}; SELECT * FROM t WHERE id = ${uid}`);\n}\n",
+		},
+	}
+
+	for _, tc := range unsafeCases {
+		t.Run("unsafe/"+tc.name, func(t *testing.T) {
+			diff := "diff --git a/app.ts b/app.ts\n--- a/app.ts\n+++ b/app.ts\n@@ -0,0 +1," + strconv.Itoa(strings.Count(tc.body, "\n")) + " @@\n"
+			for _, l := range strings.Split(strings.TrimSuffix(tc.body, "\n"), "\n") {
+				diff += "+" + l + "\n"
+			}
+			if got := (SQLiRule{}).Check(diff); len(got) == 0 {
+				t.Fatalf("expected sql-injection finding for %s, got 0", tc.name)
+			}
+		})
+	}
+}

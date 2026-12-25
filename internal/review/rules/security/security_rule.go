@@ -60,7 +60,10 @@ var placeholderPrefixes = []string{
 func isPlaceholderValue(value string) bool {
 	value = strings.ToLower(strings.TrimSpace(value))
 	switch value {
-	case "tokenizer", "bpe", "wordpiece", "unigram", "checkpoint", "model_card", "manifest", "archive":
+	case "tokenizer", "bpe", "wordpiece", "unigram", "checkpoint", "model_card", "manifest", "archive",
+		"wjalrxutnfemi/k7mdeng/bpxrficyexamplekey",
+		"wjalrxutnfemi/k7mdeng+bpxrficyexamplekey",
+		"akiaiosfodnn7example":
 		return true
 	}
 	for _, p := range placeholderSubstrings {
@@ -92,6 +95,55 @@ func isConfigStyleFile(file string) bool {
 // isGeneratedDependencyFile reports whether the path is a generated lockfile
 // or checksum manifest. These contain package names, version ranges, and
 // integrity hashes that look like credentials but are not.
+func isMarkdownFile(file string) bool {
+	switch strings.ToLower(path.Ext(file)) {
+	case ".md", ".markdown", ".mdx":
+		return true
+	}
+	return false
+}
+
+// markdownFencedCodeMask marks bytes inside fenced code blocks (``` or ~~~) as true
+// and prose outside fences as false.
+func markdownFencedCodeMask(text string) []bool {
+	mask := make([]bool, len(text))
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	offset := 0
+	for _, line := range strings.SplitAfter(text, "\n") {
+		trimmed := strings.TrimLeft(line, " \t")
+		isFenceLine := false
+		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+			ch := trimmed[0]
+			n := 0
+			for n < len(trimmed) && trimmed[n] == ch {
+				n++
+			}
+			if n >= 3 {
+				if !inFence {
+					inFence = true
+					fenceChar = ch
+					fenceLen = n
+					isFenceLine = true
+				} else if ch == fenceChar && n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
+					inFence = false
+					fenceChar = 0
+					fenceLen = 0
+					isFenceLine = true
+				}
+			}
+		}
+		if inFence && !isFenceLine {
+			for i := 0; i < len(line); i++ {
+				mask[offset+i] = true
+			}
+		}
+		offset += len(line)
+	}
+	return mask
+}
+
 func isGeneratedDependencyFile(file string) bool {
 	base := strings.ToLower(path.Base(file))
 	switch base {
@@ -129,10 +181,17 @@ func (r SecurityRule) CheckContext(ctx context.Context, diff string) []rulekit.F
 		}
 		for _, block := range blocks {
 			code := rulekit.SourceCodeMask(block.File, block.Text)
+			var fenceMask []bool
+			if isMarkdownFile(block.File) {
+				fenceMask = markdownFencedCodeMask(block.Text)
+			}
 			for _, match := range credentialPattern.FindAllStringSubmatchIndex(block.Text, -1) {
 				nameStart, nameEnd := match[2], match[3]
 				name := block.Text[nameStart:nameEnd]
 				if !isCredentialName(name) || rulekit.OffsetInComment(block.File, block.Text, nameStart) {
+					continue
+				}
+				if fenceMask != nil && (nameStart >= len(fenceMask) || !fenceMask[nameStart]) {
 					continue
 				}
 				// Member access (obj.token, key.secret) reads a field rather than

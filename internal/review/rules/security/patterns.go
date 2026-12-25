@@ -338,10 +338,11 @@ func patternRules(repositoryRoot string) []rulekit.Rule {
 			Severity:    "critical",
 			Raw:         true,
 			AnyLanguage: true,
+			SkipMatch:   isSafeSecretMaterialMatch,
 			Remediation: "Remove the credential, rotate it, and load secrets from environment or a secrets manager.",
 			Patterns: []rulekit.LangPattern{
 				{Language: language.LanguageUnknown, Pattern: regexp.MustCompile(`[a-z][a-z0-9+.-]*://[^/\s:@]+:[^$\s@][^@\s]{5,}@`), Message: "URL with embedded credentials"},
-				{Language: language.LanguageUnknown, Pattern: regexp.MustCompile(`AccountKey=|SharedAccessKey=|hooks\.slack\.com/services/|sk_live_|rk_live_|"type"\s*:\s*"service_account"|hvs\.[A-Za-z0-9]|BEGIN OPENSSH PRIVATE KEY|aws_secret_access_key|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AGE-SECRET-KEY-1|BEGIN PGP PRIVATE KEY|npm_[A-Za-z0-9]{30,}|pypi-AgEI|dckr_pat_|glpat-[A-Za-z0-9_-]{15,}|sk-ant-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{25,}|shpat_[a-fA-F0-9]{20,}|xapp-[A-Za-z0-9-]{10,}|dop_v1_[a-f0-9]{30,}|lin_api_[A-Za-z0-9]{30,}|sq0csp-[A-Za-z0-9_-]{20,}|DefaultEndpointsProtocol|SharedAccessSignature=|Endpoint=sb://|(?m)^\s*machine\s+\S[^\n]*\b(?:login|password|account)\s+\S`), Message: "Cloud/API credential material in source"},
+				{Language: language.LanguageUnknown, Pattern: regexp.MustCompile(`AccountKey=[^\s;'"<>]{8,}|SharedAccessKey=[^\s;'"<>]{8,}|hooks\.slack\.com/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]+|(?:sk_live_|rk_live_)[A-Za-z0-9]{16,}|"type"\s*:\s*"service_account"|hvs\.[A-Za-z0-9]{16,}|BEGIN OPENSSH PRIVATE KEY|aws_secret_access_key\s*[:=]\s*["']?[A-Za-z0-9/+=]{16,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AGE-SECRET-KEY-1|BEGIN PGP PRIVATE KEY|npm_[A-Za-z0-9]{30,}|pypi-AgEI|dckr_pat_[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{15,}|sk-ant-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{25,}|shpat_[a-fA-F0-9]{20,}|xapp-[A-Za-z0-9-]{10,}|dop_v1_[a-f0-9]{30,}|lin_api_[A-Za-z0-9]{30,}|sq0csp-[A-Za-z0-9_-]{20,}|DefaultEndpointsProtocol=[^\s;'"<>]+|SharedAccessSignature=[^\s;'"<>]{8,}|Endpoint=sb://|(?m)^\s*machine\s+\S[^\n]*\b(?:login|password|account)\s+\S`), Message: "Cloud/API credential material in source"},
 			},
 		},
 		&rulekit.PatternRule{
