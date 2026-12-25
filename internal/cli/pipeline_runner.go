@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jakej985-rgb/m3tal-review/internal/analysis/pipeline"
 	"github.com/jakej985-rgb/m3tal-review/internal/git"
@@ -16,26 +17,27 @@ import (
 
 // RunnerConfig specifies parameters for review and audit execution pipelines.
 type RunnerConfig struct {
-	Scope          string // "staged" or "working-tree"
-	RepositoryRoot string
-	Branch         string
-	RunID          string
-	Profile        string
-	WithTools      bool
-	ToolPaths      map[string]string
-	Baseline       string
-	WriteBaseline  string
-	Only           []string
-	Skip           []string
-	Include        []string
-	Exclude        []string
-	SortBy         string
-	MaxFindings    int
-	Format         string
-	Snippets       bool
-	SummaryOnly    bool
-	FailOn         string
-	Version        string
+	Scope              string // "staged" or "working-tree"
+	RepositoryRoot     string
+	Branch             string
+	RunID              string
+	Profile            string
+	WithTools          bool
+	ToolPaths          map[string]string
+	Baseline           string
+	WriteBaseline      string
+	IgnoreAcknowledged bool
+	Only               []string
+	Skip               []string
+	Include            []string
+	Exclude            []string
+	SortBy             string
+	MaxFindings        int
+	Format             string
+	Snippets           bool
+	SummaryOnly        bool
+	FailOn             string
+	Version            string
 
 	// Inputs
 	Diff            string
@@ -191,6 +193,33 @@ func RunPipeline(cfg RunnerConfig) error {
 	isWorkingTree := cfg.Scope == "working-tree" || cfg.WorkingTreeDiff
 	findings = review.ApplyFindingFilters(cfg.Diff, findings, cfg.RepositoryRoot, isWorkingTree)
 	findings = review.GroupFindings(findings)
+	findings = review.AssignFindingIDs(findings)
+
+	var ackedFindings []review.AcknowledgedFinding
+	var staleAcks []review.StaleAcknowledgement
+	if !cfg.IgnoreAcknowledged && cfg.RepositoryRoot != "" {
+		ackPath := review.AcknowledgementsFilePath(cfg.RepositoryRoot)
+		if err := ensureReviewStorageSafe(cfg.RepositoryRoot, ackPath); err != nil {
+			return err
+		}
+		acks, err := review.ReadAcknowledgements(ackPath)
+		if err != nil {
+			return err
+		}
+		if len(acks) > 0 {
+			findings, ackedFindings, staleAcks = review.ApplyAcknowledgements(
+				findings,
+				acks,
+				time.Now().UTC(),
+				func(f review.Finding) string {
+					if f.Snippet != "" {
+						return f.Snippet
+					}
+					return review.ReadLineSnippet(cfg.RepositoryRoot, f.File, f.Line, isWorkingTree)
+				},
+			)
+		}
+	}
 
 	if cfg.Baseline != "" {
 		baseline, err := loadBaseline(cfg.Baseline)
@@ -247,6 +276,15 @@ func RunPipeline(cfg RunnerConfig) error {
 	report.Scope = cfg.Scope
 	report.Coverage = cfg.Coverage
 	report.Analysis = analysisSection
+	report.AcknowledgedFindings = ackedFindings
+	report.StaleAcknowledgements = staleAcks
+	if report.Passed && len(ackedFindings) > 0 {
+		if cfg.Scope == "working-tree" {
+			report.Summary = fmt.Sprintf("Audit passed (%d acknowledged finding(s)).", len(ackedFindings))
+		} else {
+			report.Summary = fmt.Sprintf("Review passed (%d acknowledged finding(s)).", len(ackedFindings))
+		}
+	}
 
 	cfg.UnanalyzedFiles = review.FilterIgnoredPaths(cfg.UnanalyzedFiles, cfg.RepositoryRoot, isWorkingTree)
 	if cfg.Coverage != nil {
@@ -434,6 +472,44 @@ func RunPipeline(cfg RunnerConfig) error {
 					for _, l := range lines {
 						fmt.Printf("  %s\n", displayText(l))
 					}
+				}
+			}
+			if len(report.AcknowledgedFindings) > 0 {
+				fmt.Printf("\nAcknowledged findings (%d):\n", len(report.AcknowledgedFindings))
+				for _, af := range report.AcknowledgedFindings {
+					loc := displayText(af.Finding.File)
+					if af.Finding.Line > 0 {
+						loc = fmt.Sprintf("%s:%d", loc, af.Finding.Line)
+					}
+					expText := ""
+					if af.Acknowledgement.ExpiresAt != nil && !af.Acknowledgement.ExpiresAt.IsZero() {
+						expText = fmt.Sprintf(", expires %s", af.Acknowledgement.ExpiresAt.Format("2006-01-02"))
+					}
+					fmt.Printf("  [%s] %s (%s) [%s] — %q (by %s%s)\n",
+						displayText(string(af.Acknowledgement.Status)),
+						loc,
+						displayText(af.Finding.Rule),
+						displayText(af.Finding.ID),
+						displayText(af.Acknowledgement.Reason),
+						displayText(af.Acknowledgement.Actor),
+						expText,
+					)
+				}
+			}
+			if len(report.StaleAcknowledgements) > 0 {
+				fmt.Printf("\nRe-opened acknowledgements (%d):\n", len(report.StaleAcknowledgements))
+				for _, sa := range report.StaleAcknowledgements {
+					loc := displayText(sa.Acknowledgement.File)
+					if sa.Acknowledgement.Line > 0 {
+						loc = fmt.Sprintf("%s:%d", loc, sa.Acknowledgement.Line)
+					}
+					fmt.Printf("  [%s] %s (%s) [%s] — acknowledgement invalidated (%s)\n",
+						displayText(string(sa.Acknowledgement.Status)),
+						loc,
+						displayText(sa.Acknowledgement.Rule),
+						displayText(sa.Acknowledgement.ID),
+						displayText(sa.Reason),
+					)
 				}
 			}
 		}

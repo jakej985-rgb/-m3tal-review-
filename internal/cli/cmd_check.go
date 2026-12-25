@@ -21,16 +21,17 @@ import (
 )
 
 type detectCLIOptions struct {
-	Target           string
-	Format           string
-	Profile          string
-	Language         []string
-	AmbiguousHeaders string
-	MaxFiles         int
-	MaxBytes         int64
-	MaxFileBytes     int64
-	MaxDepth         int
-	ScanTimeout      time.Duration
+	Target             string
+	Format             string
+	Profile            string
+	Language           []string
+	AmbiguousHeaders   string
+	MaxFiles           int
+	MaxBytes           int64
+	MaxFileBytes       int64
+	MaxDepth           int
+	ScanTimeout        time.Duration
+	IgnoreAcknowledged bool
 }
 
 func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
@@ -82,6 +83,8 @@ func parseDetectCLIOptions(args []string) (detectCLIOptions, error) {
 			if err := opts.setScanLimit(name, value); err != nil {
 				return opts, err
 			}
+		case arg == "--ignore-acknowledged":
+			opts.IgnoreAcknowledged = true
 		case !strings.HasPrefix(arg, "-"):
 			opts.Target = arg
 		default:
@@ -409,6 +412,27 @@ func runMultiLangCheckCommand(args []string) error {
 	rep := reg.RunPlan(context.Background(), plan, inv.Root, targetFiles, det, fws, configKey, cache)
 	_ = cache.Save(cachePath)
 	rep.Findings = review.ApplyFindingFilters("", rep.Findings, inv.Root, true)
+	rep.Findings = review.AssignFindingIDs(rep.Findings)
+	var ackedFindings []review.AcknowledgedFinding
+	var staleAcks []review.StaleAcknowledgement
+	if !opts.IgnoreAcknowledged && inv.Root != "" {
+		ackPath := review.AcknowledgementsFilePath(inv.Root)
+		if err := ensureReviewStorageSafe(inv.Root, ackPath); err == nil {
+			if acks, err := review.ReadAcknowledgements(ackPath); err == nil && len(acks) > 0 {
+				rep.Findings, ackedFindings, staleAcks = review.ApplyAcknowledgements(
+					rep.Findings,
+					acks,
+					time.Now().UTC(),
+					func(f review.Finding) string {
+						if f.Snippet != "" {
+							return f.Snippet
+						}
+						return review.ReadLineSnippet(inv.Root, f.File, f.Line, true)
+					},
+				)
+			}
+		}
+	}
 
 	unresolvedAmbiguous := unresolvedAmbiguousFiles(plan)
 	analyzersIncomplete := rep.Incomplete
@@ -417,15 +441,17 @@ func runMultiLangCheckCommand(args []string) error {
 	}
 	if opts.Format == "json" {
 		if err := printJSON(struct {
-			Analyzers                []string                   `json:"analyzers"`
-			Statuses                 []analyzers.AnalyzerStatus `json:"statuses"`
-			Incomplete               bool                       `json:"incomplete,omitempty"`
-			SkippedFiles             []string                   `json:"skipped_files,omitempty"`
-			ScanSkipped              []scanner.SkipReason       `json:"scan_skipped,omitempty"`
-			AmbiguousFiles           []planning.AmbiguousFile   `json:"ambiguous_files,omitempty"`
-			UnresolvedAmbiguousFiles []string                   `json:"unresolved_ambiguous_files,omitempty"`
-			AmbiguousHeaderPolicy    string                     `json:"ambiguous_header_policy"`
-			Findings                 []review.Finding           `json:"findings"`
+			Analyzers                []string                      `json:"analyzers"`
+			Statuses                 []analyzers.AnalyzerStatus    `json:"statuses"`
+			Incomplete               bool                          `json:"incomplete,omitempty"`
+			SkippedFiles             []string                      `json:"skipped_files,omitempty"`
+			ScanSkipped              []scanner.SkipReason          `json:"scan_skipped,omitempty"`
+			AmbiguousFiles           []planning.AmbiguousFile      `json:"ambiguous_files,omitempty"`
+			UnresolvedAmbiguousFiles []string                      `json:"unresolved_ambiguous_files,omitempty"`
+			AmbiguousHeaderPolicy    string                        `json:"ambiguous_header_policy"`
+			Findings                 []review.Finding              `json:"findings"`
+			AcknowledgedFindings     []review.AcknowledgedFinding  `json:"acknowledged_findings,omitempty"`
+			StaleAcknowledgements    []review.StaleAcknowledgement `json:"stale_acknowledgements,omitempty"`
 		}{
 			Analyzers:                rep.RanIDs,
 			Statuses:                 rep.Statuses,
@@ -436,6 +462,8 @@ func runMultiLangCheckCommand(args []string) error {
 			UnresolvedAmbiguousFiles: unresolvedAmbiguous,
 			AmbiguousHeaderPolicy:    plan.AmbiguousHeaderPolicy,
 			Findings:                 rep.Findings,
+			AcknowledgedFindings:     ackedFindings,
+			StaleAcknowledgements:    staleAcks,
 		}); err != nil {
 			return err
 		}
@@ -450,6 +478,26 @@ func runMultiLangCheckCommand(args []string) error {
 		fmt.Printf("Ran %d analyzer(s), found %d issue(s).\n", len(rep.RanIDs), len(rep.Findings))
 		for _, f := range rep.Findings {
 			fmt.Printf("%s:%d [%s] %s: %s\n", f.File, f.Line, f.Severity, f.Rule, f.Message)
+		}
+		if len(ackedFindings) > 0 {
+			fmt.Printf("Acknowledged findings (%d):\n", len(ackedFindings))
+			for _, af := range ackedFindings {
+				fmt.Printf("  [%s] %s:%d (%s) [%s] — %q (by %s)\n",
+					displayText(string(af.Acknowledgement.Status)),
+					displayText(af.Finding.File), af.Finding.Line,
+					displayText(af.Finding.Rule), displayText(af.Finding.ID),
+					displayText(af.Acknowledgement.Reason), displayText(af.Acknowledgement.Actor))
+			}
+		}
+		if len(staleAcks) > 0 {
+			fmt.Printf("Re-opened acknowledgements (%d):\n", len(staleAcks))
+			for _, sa := range staleAcks {
+				fmt.Printf("  [%s] %s:%d (%s) [%s] — %s\n",
+					displayText(string(sa.Acknowledgement.Status)),
+					displayText(sa.Acknowledgement.File), sa.Acknowledgement.Line,
+					displayText(sa.Acknowledgement.Rule), displayText(sa.Acknowledgement.ID),
+					displayText(sa.Reason))
+			}
 		}
 		if len(skippedFiles) > 0 {
 			fmt.Printf("Skipped %d file(s) exceeding size budget.\n", len(skippedFiles))

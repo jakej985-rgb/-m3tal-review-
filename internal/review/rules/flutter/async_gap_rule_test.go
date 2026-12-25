@@ -1381,3 +1381,89 @@ func TestAsyncGapRule_InlineAndBracelessMountedGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestAsyncGapRule_AwaitInsideTerminatingDisposedBranch(t *testing.T) {
+	rule := AsyncGapRule{}
+
+	safeStandalone := `diff --git a/lib/upload_queue_controller.dart b/lib/upload_queue_controller.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/upload_queue_controller.dart
+@@ -0,0 +1,14 @@
++class UploadQueueController extends AsyncNotifier<List<Item>> {
++  bool _disposed = false;
++
++  Future<void> upload(Store store, String id) async {
++    if (_disposed) {
++      await _discardBytes(store, id);
++      throw const StorageException('disposed');
++    }
++    ref.read(uploadStatsProvider.notifier).refresh();
++  }
++}
++`
+	if findings := rule.Check(safeStandalone); len(findings) != 0 {
+		t.Fatalf("expected 0 findings after terminating if (_disposed) { await ...; throw ...; }, got %d: %+v", len(findings), findings)
+	}
+
+	safeWithPriorAwait := `diff --git a/lib/upload_queue_controller.dart b/lib/upload_queue_controller.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/upload_queue_controller.dart
+@@ -0,0 +1,15 @@
++class UploadQueueController extends AsyncNotifier<List<Item>> {
++  bool _disposed = false;
++
++  Future<void> upload(Store store, String id) async {
++    await store.prepare(id);
++    if (_disposed) {
++      await _discardBytes(store, id);
++      throw const StorageException('disposed');
++    }
++    ref.read(uploadStatsProvider.notifier).refresh();
++  }
++}
++`
+	if findings := rule.Check(safeWithPriorAwait); len(findings) != 0 {
+		t.Fatalf("expected 0 findings when prior await is followed by terminating if (_disposed) block, got %d: %+v", len(findings), findings)
+	}
+
+	unsafeNestedConditional := `diff --git a/lib/page.dart b/lib/page.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/page.dart
+@@ -0,0 +1,12 @@
++class _PageState extends State<Page> {
++  Future<void> refresh(bool needsReload, bool early) async {
++    if (needsReload) {
++      await reload();
++      if (early) {
++        return;
++      }
++    }
++    setState(() {});
++  }
++}
++`
+	if findings := rule.Check(unsafeNestedConditional); len(findings) != 1 {
+		t.Fatalf("expected 1 finding for conditional return inside nested block, got %d: %+v", len(findings), findings)
+	}
+
+	unsafeBracelessConditional := `diff --git a/lib/page.dart b/lib/page.dart
+new file mode 100644
+--- /dev/null
++++ b/lib/page.dart
+@@ -0,0 +1,10 @@
++class _PageState extends State<Page> {
++  Future<void> load(bool early) async {
++    await api.fetch();
++    if (early)
++      return;
++    setState(() {});
++  }
++}
++`
+	if findings := rule.Check(unsafeBracelessConditional); len(findings) != 1 {
+		t.Fatalf("expected 1 finding for braceless conditional return after await, got %d: %+v", len(findings), findings)
+	}
+}

@@ -291,6 +291,7 @@ func runReviewCommand(commandArgs []string) error {
 		ToolPaths:             options.ToolPaths,
 		Baseline:              options.Baseline,
 		WriteBaseline:         options.WriteBaseline,
+		IgnoreAcknowledged:    options.IgnoreAcknowledged,
 		Only:                  options.Only,
 		Skip:                  options.Skip,
 		Include:               options.Include,

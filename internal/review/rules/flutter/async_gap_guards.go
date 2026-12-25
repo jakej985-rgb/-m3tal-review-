@@ -346,12 +346,27 @@ func splitTopLevelOp(expr string, op string) []string {
 }
 
 var (
-	atomicMountedRe     = regexp.MustCompile(`^(?:(this|context|[a-zA-Z0-9_]+)\.)?mounted(?:\s*==\s*true|\s*!=\s*false)?$`)
-	atomicNegMountedRe  = regexp.MustCompile(`^(?:!(?:(this|context|[a-zA-Z0-9_]+)\.)?mounted|(?:(this|context|[a-zA-Z0-9_]+)\.)?mounted\s*(?:==\s*false|!=\s*true))$`)
-	atomicDisposedRe    = regexp.MustCompile(`^(?:this\.)?(?:_?isDisposed|_?disposed)(?:\s*==\s*true|\s*!=\s*false)?$`)
-	atomicNotDisposedRe = regexp.MustCompile(`^(?:!(?:this\.)?(?:_?isDisposed|_?disposed)|(?:this\.)?(?:_?isDisposed|_?disposed)\s*(?:==\s*false|!=\s*true))$`)
-	staticNavigatorRe   = regexp.MustCompile(`\bNavigator\.(?:pop|push|maybePop|pushNamed|pushReplacement|popUntil|pushAndRemoveUntil|replace|removeRoute)\s*\(\s*([a-zA-Z0-9_]+)`)
+	atomicMountedRe          = regexp.MustCompile(`^(?:(this|context|[a-zA-Z0-9_]+)\.)?mounted(?:\s*==\s*true|\s*!=\s*false)?$`)
+	atomicNegMountedRe       = regexp.MustCompile(`^(?:!(?:(this|context|[a-zA-Z0-9_]+)\.)?mounted|(?:(this|context|[a-zA-Z0-9_]+)\.)?mounted\s*(?:==\s*false|!=\s*true))$`)
+	atomicDisposedRe         = regexp.MustCompile(`^(?:this\.)?(?:_?isDisposed|_?disposed)(?:\s*==\s*true|\s*!=\s*false)?$`)
+	atomicNotDisposedRe      = regexp.MustCompile(`^(?:!(?:this\.)?(?:_?isDisposed|_?disposed)|(?:this\.)?(?:_?isDisposed|_?disposed)\s*(?:==\s*false|!=\s*true))$`)
+	bracelessControlHeaderRe = regexp.MustCompile(`^\s*(?:if\s*\(|else\s+if\s*\(|else\b|for\s*\(|while\s*\()`)
+	staticNavigatorRe        = regexp.MustCompile(`\bNavigator\.(?:pop|push|maybePop|pushNamed|pushReplacement|popUntil|pushAndRemoveUntil|replace|removeRoute)\s*\(\s*([a-zA-Z0-9_]+)`)
 )
+
+func isPrevLineBracelessControlHeader(lines []string, j int) bool {
+	for k := j - 1; k >= 0; k-- {
+		t := stripTrailingComment(lines[k])
+		if t == "" {
+			continue
+		}
+		if strings.HasSuffix(t, "{") || strings.HasSuffix(t, ";") {
+			return false
+		}
+		return bracelessControlHeaderRe.MatchString(t)
+	}
+	return false
+}
 
 func isCallProtectedByReceivers(line string, activeReceivers map[string]bool) bool {
 	if activeReceivers == nil {
@@ -501,23 +516,35 @@ func getUnconditionalEarlyExitReceivers(lines []string, j int) (bool, map[string
 				isExit = true
 			}
 		} else {
-			maxK := j + 4
+			maxK := j + 12
 			if maxK > len(lines) {
 				maxK = len(lines)
 			}
+			innerDepth := 0
 			for k := j + 1; k < maxK; k++ {
-				trimmed := strings.TrimSpace(lines[k])
-				if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
+				trimmed := stripTrailingComment(lines[k])
+				if trimmed == "" {
 					continue
 				}
-				if unconditionalExitRe.MatchString(trimmed) {
+				if innerDepth == 0 && unconditionalExitRe.MatchString(trimmed) {
 					isExit = true
 					break
 				}
-				if strings.HasPrefix(trimmed, "if") || strings.Contains(trimmed, "}") {
+				if innerDepth == 0 && bracelessControlHeaderRe.MatchString(trimmed) {
 					break
 				}
+				for _, ch := range trimmed {
+					if ch == '{' {
+						innerDepth++
+					} else if ch == '}' {
+						innerDepth--
+						if innerDepth < 0 {
+							goto doneBlockScan
+						}
+					}
+				}
 			}
+		doneBlockScan:
 		}
 	} else if trimmedAfter == "" {
 		maxK := j + 4

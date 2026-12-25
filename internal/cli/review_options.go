@@ -15,41 +15,42 @@ import (
 )
 
 type reviewOptions struct {
-	Profile          string
-	WithTools        bool
-	ToolPaths        map[string]string
-	Degraded         bool
-	Only             []string
-	Skip             []string
-	FailOn           string
-	Base             string
-	Baseline         string
-	Format           string
-	Snippets         bool
-	WriteBaseline    string
-	CheckRun         bool
-	CheckRunSHA      string
-	PRComment        bool
-	Unstaged         bool
-	Include          []string
-	Exclude          []string
-	SortBy           string
-	SummaryOnly      bool
-	MaxFindings      int
-	MaxDiffSize      int64
-	Jobs             int
-	Rule             string
-	Framework        []string
-	RulesFile        string
-	PluginDir        string
-	AllowRepoPlugins bool
-	Progress         *bool
-	Semantic         semanticCLIOptions
-	Apps             bool
-	NoApps           bool
-	AppPaths         []string
-	AppTimeout       time.Duration
-	FileContents     map[string][]byte
+	Profile            string
+	WithTools          bool
+	ToolPaths          map[string]string
+	Degraded           bool
+	Only               []string
+	Skip               []string
+	FailOn             string
+	Base               string
+	Baseline           string
+	IgnoreAcknowledged bool
+	Format             string
+	Snippets           bool
+	WriteBaseline      string
+	CheckRun           bool
+	CheckRunSHA        string
+	PRComment          bool
+	Unstaged           bool
+	Include            []string
+	Exclude            []string
+	SortBy             string
+	SummaryOnly        bool
+	MaxFindings        int
+	MaxDiffSize        int64
+	Jobs               int
+	Rule               string
+	Framework          []string
+	RulesFile          string
+	PluginDir          string
+	AllowRepoPlugins   bool
+	Progress           *bool
+	Semantic           semanticCLIOptions
+	Apps               bool
+	NoApps             bool
+	AppPaths           []string
+	AppTimeout         time.Duration
+	FileContents       map[string][]byte
 	// seen records which flags were explicitly passed, so user config
 	// defaults only fill in flags the user did not set.
 	seen map[string]bool
@@ -85,6 +86,8 @@ func parseReviewOptions(args []string) (reviewOptions, error) {
 		switch arg {
 		case "--with-tools":
 			options.WithTools = true
+		case "--ignore-acknowledged":
+			options.IgnoreAcknowledged = true
 		case "--progress":
 			p := true
 			options.Progress = &p

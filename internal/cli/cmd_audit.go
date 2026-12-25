@@ -21,37 +21,38 @@ import (
 )
 
 type auditOptions struct {
-	IncludeIgnored   bool
-	WithTools        bool
-	ToolPaths        map[string]string
-	Degraded         bool
-	MaxFiles         int
-	MaxBytes         int64
-	Jobs             int
-	Profile          string
-	Only             []string
-	Skip             []string
-	Include          []string
-	Exclude          []string
-	FailOn           string
-	Format           string
-	Snippets         bool
-	Baseline         string
-	WriteBaseline    string
-	VulnScan         bool
-	CheckDeps        bool
-	WithSlop         bool
-	Framework        []string
-	RulesFile        string
-	PluginDir        string
-	AllowRepoPlugins bool
-	Progress         *bool
-	Semantic         semanticCLIOptions
-	Apps             bool
-	NoApps           bool
-	AppPaths         []string
-	AppTimeout       time.Duration
-	seen             map[string]bool
+	IncludeIgnored     bool
+	WithTools          bool
+	ToolPaths          map[string]string
+	Degraded           bool
+	MaxFiles           int
+	MaxBytes           int64
+	Jobs               int
+	Profile            string
+	Only               []string
+	Skip               []string
+	Include            []string
+	Exclude            []string
+	FailOn             string
+	Format             string
+	Snippets           bool
+	Baseline           string
+	WriteBaseline      string
+	IgnoreAcknowledged bool
+	VulnScan           bool
+	CheckDeps          bool
+	WithSlop           bool
+	Framework          []string
+	RulesFile          string
+	PluginDir          string
+	AllowRepoPlugins   bool
+	Progress           *bool
+	Semantic           semanticCLIOptions
+	Apps               bool
+	NoApps             bool
+	AppPaths           []string
+	AppTimeout         time.Duration
+	seen               map[string]bool
 }
 
 func defaultAuditOptions() auditOptions {
@@ -77,6 +78,8 @@ func parseAuditOptions(args []string) (auditOptions, error) {
 		switch {
 		case arg == "--include-ignored":
 			options.IncludeIgnored = true
+		case arg == "--ignore-acknowledged":
+			options.IgnoreAcknowledged = true
 		case arg == "--include" || arg == "--exclude":
 			if i+1 >= len(args) {
 				return auditOptions{}, fmt.Errorf("%s requires a value", arg)
@@ -451,6 +454,7 @@ func runAuditCommand(commandArgs []string) error {
 		ToolPaths:             options.ToolPaths,
 		Baseline:              options.Baseline,
 		WriteBaseline:         options.WriteBaseline,
+		IgnoreAcknowledged:    options.IgnoreAcknowledged,
 		Only:                  options.Only,
 		Skip:                  options.Skip,
 		Include:               options.Include,

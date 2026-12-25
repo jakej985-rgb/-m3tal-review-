@@ -54,26 +54,33 @@ type AnalysisSection struct {
 const CurrentReportSchemaVersion = "1.0.0"
 
 type Report struct {
-	SchemaVersion   string             `json:"schema_version,omitempty"`
-	Scope           string             `json:"scope,omitempty"`
-	Profile         string             `json:"profile,omitempty"`
-	RunID           string             `json:"run_id"`
-	Timestamp       time.Time          `json:"timestamp"`
-	Repository      string             `json:"repository"`
-	Branch          string             `json:"branch"`
-	CommitSHA       string             `json:"commit_sha"`
-	BaseCommitSHA   string             `json:"base_commit_sha"`
-	DiffHash        string             `json:"diff_hash"`
-	ToolVersion     string             `json:"tool_version"`
-	ReviewedFiles   []string           `json:"reviewed_files"`
-	UnanalyzedFiles []string           `json:"unanalyzed_files,omitempty"`
-	Passed          bool               `json:"passed"`
-	Summary         string             `json:"summary"`
-	Findings        []Finding          `json:"findings"`
-	Checks          []CheckResult      `json:"checks,omitempty"`
-	FindingChanges  *FindingChanges    `json:"finding_changes,omitempty"`
-	Coverage        *CoverageMetadata  `json:"coverage,omitempty"`
-	Attestation     *ReportAttestation `json:"attestation,omitempty"`
+	SchemaVersion   string    `json:"schema_version,omitempty"`
+	Scope           string    `json:"scope,omitempty"`
+	Profile         string    `json:"profile,omitempty"`
+	RunID           string    `json:"run_id"`
+	Timestamp       time.Time `json:"timestamp"`
+	Repository      string    `json:"repository"`
+	Branch          string    `json:"branch"`
+	CommitSHA       string    `json:"commit_sha"`
+	BaseCommitSHA   string    `json:"base_commit_sha"`
+	DiffHash        string    `json:"diff_hash"`
+	ToolVersion     string    `json:"tool_version"`
+	ReviewedFiles   []string  `json:"reviewed_files"`
+	UnanalyzedFiles []string  `json:"unanalyzed_files,omitempty"`
+	Passed          bool      `json:"passed"`
+	Summary         string    `json:"summary"`
+	Findings        []Finding `json:"findings"`
+	// AcknowledgedFindings holds findings that were explicitly resolved with
+	// a recorded reason, actor, status, and optional expiry. They do not fail
+	// the gate or penalize the grade, but remain visible for auditability.
+	AcknowledgedFindings []AcknowledgedFinding `json:"acknowledged_findings,omitempty"`
+	// StaleAcknowledgements lists acknowledgements that did not suppress their
+	// finding because they expired or the underlying code changed.
+	StaleAcknowledgements []StaleAcknowledgement `json:"stale_acknowledgements,omitempty"`
+	Checks                []CheckResult          `json:"checks,omitempty"`
+	FindingChanges        *FindingChanges        `json:"finding_changes,omitempty"`
+	Coverage              *CoverageMetadata      `json:"coverage,omitempty"`
+	Attestation           *ReportAttestation     `json:"attestation,omitempty"`
 	// Analysis is present only when the semantic pipeline ran; it
 	// separates semantic-engine diagnostics and per-analyzer status
 	// from the pattern-tier findings.

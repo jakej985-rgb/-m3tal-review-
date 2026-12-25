@@ -164,6 +164,9 @@ func executeWithArgs(command string, commandArgs []string) error {
 	case "suppressions", "suppression":
 		return runSuppressionsCommand(commandArgs)
 
+	case "resolve", "acknowledge", "ack":
+		return runResolveCommand(commandArgs)
+
 	case "config":
 		return runConfigCommand(commandArgs)
 

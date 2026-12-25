@@ -624,6 +624,7 @@ func (r AsyncGapRule) checkBlock(block rulekit.SourceBlock, seen map[string]bool
 				}
 			}
 		}
+		awaitBraceDepth := runningBraceDepth
 
 		updateDepths := func(s string, pushRecs map[string]bool) {
 			inQuote := false
@@ -798,6 +799,15 @@ func (r AsyncGapRule) checkBlock(block rulekit.SourceBlock, seen map[string]bool
 
 			// Stop only when the enclosing function or callback boundary exits
 			if runningBraceDepth < enclosingFuncDepth {
+				break
+			}
+
+			// If this path unconditionally exits (throw/return/rethrow) at or
+			// outside the await's brace depth (not a braceless conditional body),
+			// execution cannot reach any subsequent line.
+			if runningBraceDepth <= awaitBraceDepth &&
+				unconditionalExitRe.MatchString(strings.TrimSpace(currLine)) &&
+				!isPrevLineBracelessControlHeader(lines, j) {
 				break
 			}
 

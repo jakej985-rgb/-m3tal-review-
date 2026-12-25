@@ -955,6 +955,7 @@ type jsFileProofs struct {
 	safeSets            map[string]bool
 	safeMaps            map[string]bool
 	safeConsts          map[string]bool
+	safeNumConsts       map[string]bool
 	assertValidators    map[string]int // fn name -> validated param index
 	returningValidators map[string]bool
 }
@@ -968,6 +969,8 @@ var (
 	tsConstMapRe       = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=\n]+)?=\s*new\s+Map(?:\s*<[^>]+>)?\s*\(\s*(\[[\s\S]*?\])\s*\)`)
 	tsConstArrayRe     = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=\n]+)?=\s*(?:Object\.freeze\s*\(\s*)?(\[[\s\S]*?\])(?:\s*\))?(?:\s+as\s+const)?`)
 	tsConstStringRe    = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*string\s*)?=\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`)
+	tsConstNumRe       = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*(?:number|bigint)\s*)?=\s*([^;\n]+)`)
+	tsNumericLitRe     = regexp.MustCompile(`^[+-]?(?:[0-9][0-9_]*(?:\.[0-9][0-9_]*)?|\.[0-9][0-9_]*)n?$`)
 	tsTypeOfArrRe      = regexp.MustCompile(`^\(?\s*typeof\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\)?\s*\[\s*number\s*\]$`)
 	tsEnumMemberRe     = regexp.MustCompile(`^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*$`)
 )
@@ -980,6 +983,7 @@ func collectJSFileProofs(source, masked string) jsFileProofs {
 		safeSets:            make(map[string]bool),
 		safeMaps:            make(map[string]bool),
 		safeConsts:          make(map[string]bool),
+		safeNumConsts:       make(map[string]bool),
 		assertValidators:    make(map[string]int),
 		returningValidators: make(map[string]bool),
 	}
@@ -1058,6 +1062,29 @@ func collectJSFileProofs(source, masked string) jsFileProofs {
 		name := source[loc[2]:loc[3]]
 		if val, ok := unquoteJSString(source[loc[4]:loc[5]]); ok && isSafeSQLLiteral(val) {
 			p.safeConsts[name] = true
+		}
+	}
+
+	// Compile-time numeric constants and arithmetic expressions (e.g. const QUOTA_5G = 5368709120;)
+	for pass := 0; pass < 3; pass++ {
+		added := false
+		for _, loc := range tsConstNumRe.FindAllStringSubmatchIndex(source, -1) {
+			if loc[0] >= len(masked) || masked[loc[0]] == ' ' {
+				continue
+			}
+			name := source[loc[2]:loc[3]]
+			if p.safeNumConsts[name] {
+				continue
+			}
+			rhs := strings.TrimSpace(stripJSCommentsOnly(source[loc[4]:loc[5]]))
+			if isSafeNumericConstExpr(rhs, p.safeNumConsts) {
+				p.safeNumConsts[name] = true
+				p.safeConsts[name] = true
+				added = true
+			}
+		}
+		if !added {
+			break
 		}
 	}
 
@@ -2371,8 +2398,11 @@ func collectBlockScopedProofs(source, masked string, scopeStart, endOffset int, 
 				// Local `const x = ...`
 				if cm := jsLocalConstRe.FindStringSubmatch(rawLine); len(cm) == 3 {
 					cName := cm[1]
-					cRHS := strings.TrimSpace(cm[2])
-					if isSafeSQLDynamicExpr(cRHS, proofs, allProven()) || jsRandomUUIDRe.MatchString(cRHS) || jsPlaceholderRe.MatchString(cRHS) {
+					cRHS := strings.TrimSpace(stripJSCommentsOnly(cm[2]))
+					if isSafeSQLDynamicExpr(cRHS, proofs, allProven()) ||
+						isSafeNumericConstExpr(cRHS, mergeBoolMaps(proofs.safeNumConsts, allProven())) ||
+						jsRandomUUIDRe.MatchString(cRHS) ||
+						jsPlaceholderRe.MatchString(cRHS) {
 						stack[len(stack)-1].proven[cName] = true
 					} else if mm := jsMapGetRe.FindStringSubmatch(cRHS); len(mm) == 2 && proofs.safeMaps[mm[1]] {
 						stack[len(stack)-1].mapLookupVars[cName] = true
@@ -2450,12 +2480,148 @@ func lineEndOffset(s string, from, limit int) int {
 
 var jsIdentOrDottedRe = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$.]*$`)
 
+func mergeBoolMaps(a, b map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(a)+len(b))
+	for k, v := range a {
+		if v {
+			out[k] = true
+		}
+	}
+	for k, v := range b {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+func isSafeNumericLiteral(s string) bool {
+	s = strings.TrimSpace(s)
+	return s != "" && tsNumericLitRe.MatchString(s)
+}
+
+// isSafeNumericConstExpr reports whether expr is a compile-time numeric
+// expression composed exclusively of numeric literals (never NaN/Infinity),
+// proven numeric constant identifiers, parentheses, unary +/-, and numeric
+// operators (+, -, *, /, %, **, <<, >>). Fail-closed on any other token.
+func isSafeNumericConstExpr(expr string, safeNumConsts map[string]bool) bool {
+	expr = strings.TrimSpace(expr)
+	if expr == "" {
+		return false
+	}
+	p := numExprParser{src: expr, safeNumConsts: safeNumConsts}
+	if !p.parseExpr() {
+		return false
+	}
+	p.skipSpace()
+	return p.pos == len(p.src)
+}
+
+type numExprParser struct {
+	src           string
+	pos           int
+	safeNumConsts map[string]bool
+}
+
+func (p *numExprParser) skipSpace() {
+	for p.pos < len(p.src) && (p.src[p.pos] == ' ' || p.src[p.pos] == '\t' || p.src[p.pos] == '\r' || p.src[p.pos] == '\n') {
+		p.pos++
+	}
+}
+
+func (p *numExprParser) parseExpr() bool {
+	if !p.parseUnary() {
+		return false
+	}
+	for {
+		p.skipSpace()
+		if !p.consumeBinaryOp() {
+			break
+		}
+		if !p.parseUnary() {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *numExprParser) consumeBinaryOp() bool {
+	if p.pos >= len(p.src) {
+		return false
+	}
+	if p.pos+1 < len(p.src) {
+		two := p.src[p.pos : p.pos+2]
+		if two == "**" || two == "<<" || two == ">>" {
+			p.pos += 2
+			return true
+		}
+	}
+	switch p.src[p.pos] {
+	case '+', '-', '*', '/', '%':
+		p.pos++
+		return true
+	}
+	return false
+}
+
+func (p *numExprParser) parseUnary() bool {
+	p.skipSpace()
+	for p.pos < len(p.src) && (p.src[p.pos] == '+' || p.src[p.pos] == '-') {
+		p.pos++
+		p.skipSpace()
+	}
+	if p.pos >= len(p.src) {
+		return false
+	}
+	if p.src[p.pos] == '(' {
+		p.pos++
+		if !p.parseExpr() {
+			return false
+		}
+		p.skipSpace()
+		if p.pos >= len(p.src) || p.src[p.pos] != ')' {
+			return false
+		}
+		p.pos++
+		return true
+	}
+	ch := p.src[p.pos]
+	if (ch >= '0' && ch <= '9') || ch == '.' {
+		start := p.pos
+		for p.pos < len(p.src) {
+			c := p.src[p.pos]
+			if (c >= '0' && c <= '9') || c == '_' || c == '.' || c == 'n' {
+				p.pos++
+			} else {
+				break
+			}
+		}
+		lit := p.src[start:p.pos]
+		return isSafeNumericLiteral(lit)
+	}
+	if (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_' || ch == '$' {
+		start := p.pos
+		for p.pos < len(p.src) && isJSIdentChar(p.src[p.pos]) {
+			p.pos++
+		}
+		ident := p.src[start:p.pos]
+		if ident == "NaN" || ident == "Infinity" {
+			return false
+		}
+		return p.safeNumConsts[ident]
+	}
+	return false
+}
+
 func isSafeSQLDynamicExpr(expr string, proofs jsFileProofs, provenVars map[string]bool) bool {
 	expr = stripOuterBalancedParens(strings.TrimSpace(expr))
 	if expr == "" {
 		return false
 	}
 	if val, ok := unquoteJSString(expr); ok && isSafeSQLLiteral(val) {
+		return true
+	}
+	if isSafeNumericConstExpr(expr, proofs.safeNumConsts) {
 		return true
 	}
 	if jsRandomUUIDRe.MatchString(expr) {

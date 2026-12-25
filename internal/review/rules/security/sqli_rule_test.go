@@ -333,6 +333,26 @@ func TestSQLiRule_JSTSSafeGuardsAndUnsafeQueries(t *testing.T) {
 				"  await client.query(`CREATE SCHEMA \"${a}\" AUTHORIZATION \"${b}\"`);\n" +
 				"}\n",
 		},
+		{
+			name: "compile-time numeric constant QUOTA_5G",
+			file: "scripts/media-integration/edge_suite.ts",
+			body: "const QUOTA_5G = 5368709120;\n" +
+				"async function seed(db: any) {\n" +
+				"  await db.query(`\n" +
+				"    UPDATE public.shops\n" +
+				"    SET initial_storage_quota_bytes = ${QUOTA_5G};\n" +
+				"  `);\n" +
+				"}\n",
+		},
+		{
+			name: "compile-time numeric arithmetic and separators",
+			file: "scripts/media-integration/sql_suite.ts",
+			body: "const QUOTA_EXPR = 5 * 1024 * 1024 * 1024;\n" +
+				"async function seed(db: any) {\n" +
+				"  const localQuota = 5_368_709_120;\n" +
+				"  await db.query(`UPDATE public.shops SET q1 = ${QUOTA_EXPR}, q2 = ${localQuota};`);\n" +
+				"}\n",
+		},
 	}
 
 	for _, tc := range safeCases {
@@ -402,6 +422,14 @@ func TestSQLiRule_JSTSSafeGuardsAndUnsafeQueries(t *testing.T) {
 		{
 			name: "helper with unvalidated second return path",
 			body: "function maybeIdent(ident: string, bypass: boolean): string {\n  if (bypass) return ident;\n  if (!/^[a-z_]+$/.test(ident)) throw new Error();\n  return ident;\n}\nasync function q(db: any, s: string, bypass: boolean) {\n  await db.query(`CREATE SCHEMA ${maybeIdent(s, bypass)}`);\n}\n",
+		},
+		{
+			name: "numeric constant mixed with user input",
+			body: "const QUOTA_5G = 5368709120;\nasync function q(db: any, userOffset: number) {\n  await db.query(`UPDATE public.shops SET q = ${QUOTA_5G + userOffset}`);\n}\n",
+		},
+		{
+			name: "const derived from user input plus 1",
+			body: "async function q(db: any, userInput: number) {\n  const bad = userInput + 1;\n  await db.query(`UPDATE public.shops SET q = ${bad}`);\n}\n",
 		},
 	}
 
