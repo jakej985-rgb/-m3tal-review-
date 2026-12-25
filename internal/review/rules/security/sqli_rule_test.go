@@ -353,6 +353,40 @@ func TestSQLiRule_JSTSSafeGuardsAndUnsafeQueries(t *testing.T) {
 				"  await db.query(`UPDATE public.shops SET q1 = ${QUOTA_EXPR}, q2 = ${localQuota};`);\n" +
 				"}\n",
 		},
+		{
+			name: "pure safe-token builder via consts (sql_suite.ts pattern)",
+			file: "scripts/media-integration/sql_suite.ts",
+			body: "function mediaIdFor(tag: number): string {\n" +
+				"  return `30000000-0000-4000-8000-${String(tag).padStart(12, \"0\")}`;\n" +
+				"}\n" +
+				"const rlsMediaA = mediaIdFor(1);\n" +
+				"const rlsMediaB = mediaIdFor(2);\n" +
+				"async function run(db: any) {\n" +
+				"  await db.query(`\n" +
+				"    INSERT INTO public.media (id, owner) VALUES ('${rlsMediaA}', $1), ('${rlsMediaB}', $2);\n" +
+				"  `, [rlsMediaA, rlsMediaB]);\n" +
+				"}\n",
+		},
+		{
+			name: "pure safe-token builder inline and arrow expression",
+			file: "scripts/media-integration/sql_suite.ts",
+			body: "const mediaIdFor = (tag: number) => `30000000-0000-4000-8000-${String(tag).padStart(12, \"0\")}`;\n" +
+				"async function run(db: any) {\n" +
+				"  let id = mediaIdFor(2);\n" +
+				"  await db.query(`SELECT * FROM public.media WHERE id IN ('${mediaIdFor(1)}', '${id}');`);\n" +
+				"}\n",
+		},
+		{
+			name: "forward-referenced pure safe-token builder",
+			file: "scripts/media-integration/sql_suite.ts",
+			body: "const rlsMediaA = mediaIdFor(1);\n" +
+				"function mediaIdFor(tag: number): string {\n" +
+				"  return `30000000-0000-4000-8000-${String(tag).padStart(12, \"0\")}`;\n" +
+				"}\n" +
+				"async function run(db: any) {\n" +
+				"  await db.query(`SELECT * FROM public.media WHERE id = '${rlsMediaA}';`);\n" +
+				"}\n",
+		},
 	}
 
 	for _, tc := range safeCases {
@@ -430,6 +464,38 @@ func TestSQLiRule_JSTSSafeGuardsAndUnsafeQueries(t *testing.T) {
 		{
 			name: "const derived from user input plus 1",
 			body: "async function q(db: any, userInput: number) {\n  const bad = userInput + 1;\n  await db.query(`UPDATE public.shops SET q = ${bad}`);\n}\n",
+		},
+		{
+			name: "safe-token builder called with unvalidated arg directly",
+			body: "function mediaIdFor(tag: number): string {\n  return `30000000-0000-4000-8000-${String(tag).padStart(12, \"0\")}`;\n}\nasync function q(db: any, userTag: any) {\n  await db.query(`SELECT * FROM media WHERE id = '${mediaIdFor(userTag)}'`);\n}\n",
+		},
+		{
+			name: "safe-token builder called with unvalidated arg via const",
+			body: "function mediaIdFor(tag: number): string {\n  return `30000000-0000-4000-8000-${String(tag).padStart(12, \"0\")}`;\n}\nasync function q(db: any, userTag: any) {\n  const id = mediaIdFor(userTag);\n  await db.query(`SELECT * FROM media WHERE id = '${id}'`);\n}\n",
+		},
+		{
+			name: "builder with unsafe static SQL characters",
+			body: "function mediaIdFor(tag: number): string {\n  return `${tag}; DROP TABLE x`;\n}\nasync function q(db: any) {\n  await db.query(`SELECT * FROM media WHERE id = '${mediaIdFor(1)}'`);\n}\n",
+		},
+		{
+			name: "builder using 1-arg padStart (default space fill)",
+			body: "function mediaIdFor(tag: number): string {\n  return `30000000-0000-4000-8000-${String(tag).padStart(12)}`;\n}\nasync function q(db: any) {\n  await db.query(`SELECT * FROM media WHERE id = '${mediaIdFor(1)}'`);\n}\n",
+		},
+		{
+			name: "builder using padStart with quote fill char",
+			body: "function mediaIdFor(tag: number): string {\n  return `30000000-0000-4000-8000-${String(tag).padStart(12, \"'\")}`;\n}\nasync function q(db: any) {\n  await db.query(`SELECT * FROM media WHERE id = '${mediaIdFor(1)}'`);\n}\n",
+		},
+		{
+			name: "builder referencing unvalidated global variable",
+			body: "let rawGlobal = \"x\";\nfunction mediaIdFor(tag: number): string {\n  return `30000000-${tag}-${rawGlobal}`;\n}\nasync function q(db: any) {\n  await db.query(`SELECT * FROM media WHERE id = '${mediaIdFor(1)}'`);\n}\n",
+		},
+		{
+			name: "builder reassigning param before return",
+			body: "function mediaIdFor(tag: any, req: any): string {\n  tag = req.query.tag;\n  return `30000000-${tag}`;\n}\nasync function q(db: any, req: any) {\n  await db.query(`SELECT * FROM media WHERE id = '${mediaIdFor(1, req)}'`);\n}\n",
+		},
+		{
+			name: "returning validator with trailing unsafe concatenation",
+			body: "function validId(s: string): string {\n  if (!/^[a-z_]+$/.test(s)) throw new Error();\n  return s;\n}\nasync function q(db: any, x: string, evil: string) {\n  await db.query(`SELECT * FROM ${validId(x) + evil}`);\n}\n",
 		},
 	}
 
