@@ -228,6 +228,111 @@ func TestSQLiRule_JSTSSafeGuardsAndUnsafeQueries(t *testing.T) {
 				"  await client.query(`CREATE SCHEMA ${safeIdent(schema)}`);\n" +
 				"}\n",
 		},
+		{
+			name: "try block regex guard with console.error and template error",
+			file: "scripts/media-integration/apply_migrations.ts",
+			body: "async function resetDb(admin: any, urlStr: string) {\n" +
+				"  try {\n" +
+				"    const dbName = new URL(urlStr).pathname.slice(1);\n" +
+				"    if (!/^[a-zA-Z0-9_]+$/.test(dbName)) {\n" +
+				"      console.error(`bad dbName=${dbName}`);\n" +
+				"      throw new Error(`Invalid dbName=${dbName}`);\n" +
+				"    }\n" +
+				"    await admin.query(`DROP DATABASE IF EXISTS \"${dbName}\"`);\n" +
+				"  } finally {\n" +
+				"    await admin.end();\n" +
+				"  }\n" +
+				"}\n",
+		},
+		{
+			name: "getLocalDbName returning validator helper",
+			file: "scripts/media-integration/apply_migrations.ts",
+			body: "function getLocalDbName(urlStr: string): string {\n" +
+				"  const dbName = new URL(urlStr).pathname.slice(1);\n" +
+				"  if (!/^[a-zA-Z0-9_]+$/.test(dbName)) {\n" +
+				"    throw new Error(\"invalid db\");\n" +
+				"  }\n" +
+				"  return dbName;\n" +
+				"}\n" +
+				"async function run(admin: any, urlStr: string) {\n" +
+				"  const dbName = getLocalDbName(urlStr);\n" +
+				"  await admin.query(`CREATE DATABASE \"${dbName}\"`);\n" +
+				"}\n",
+		},
+		{
+			name: "generic withRole callback and nested withTx",
+			file: "scripts/media-integration/sql_suite.ts",
+			body: "async function withRole<T>(\n" +
+				"  role: \"anon\" | \"authenticated\" | \"service_role\",\n" +
+				"  claims: Record<string, unknown>,\n" +
+				"  fn: (c: any) => Promise<T>,\n" +
+				"): Promise<T> {\n" +
+				"  try {\n" +
+				"    await withTx(async (c: any) => {\n" +
+				"      await c.query(`SET LOCAL ROLE ${role}`);\n" +
+				"      return await fn(c);\n" +
+				"    });\n" +
+				"  } catch (e) {\n" +
+				"    throw e;\n" +
+				"  }\n" +
+				"  return await fn(null);\n" +
+				"}\n",
+		},
+		{
+			name: "multi-line type alias and destructured param",
+			file: "scripts/media-integration/edge_suite.ts",
+			body: "type PgRole =\n" +
+				"  | \"anon\"\n" +
+				"  | \"authenticated\";\n" +
+				"async function run({ client, role }: { client: any; role: PgRole }) {\n" +
+				"  await client.query(`SET LOCAL ROLE ${role}`);\n" +
+				"}\n",
+		},
+		{
+			name: "file-private helper with all literal call sites",
+			file: "scripts/media-integration/edge_suite.ts",
+			body: "async function setRole(client: any, role: string) {\n" +
+				"  await client.query(`SET LOCAL ROLE ${role}`);\n" +
+				"}\n" +
+				"async function main(client: any) {\n" +
+				"  await setRole(client, \"anon\");\n" +
+				"  await setRole(client, \"authenticated\");\n" +
+				"}\n",
+		},
+		{
+			name: "module top-level validated const used inside function",
+			file: "scripts/media-integration/apply_migrations.ts",
+			body: "const dbName = new URL(DB_URL).pathname.slice(1);\n" +
+				"if (!/^[a-zA-Z0-9_]+$/.test(dbName)) throw new Error(\"invalid\");\n" +
+				"async function resetDb(admin: any) {\n" +
+				"  await admin.query(`DROP DATABASE IF EXISTS \"${dbName}\"`);\n" +
+				"}\n",
+		},
+		{
+			name: "randomUUID and Number.isInteger guard",
+			file: "scripts/media-integration/edge_suite.ts",
+			body: "async function run(client: any, count: number) {\n" +
+				"  const id = crypto.randomUUID();\n" +
+				"  if (!Number.isInteger(count)) throw new Error(\"bad count\");\n" +
+				"  await client.query(`SELECT '${id}', ${count}`);\n" +
+				"}\n",
+		},
+		{
+			name: "multi-line if regex condition and 2-arg assertSafeIdent",
+			file: "scripts/media-integration/apply_migrations.ts",
+			body: "function assertSafeIdent(ident: string, label?: string) {\n" +
+				"  if (!/^[a-zA-Z0-9_]+$/.test(ident)) throw new Error(label);\n" +
+				"}\n" +
+				"async function run(client: any, a: string, b: string) {\n" +
+				"  if (\n" +
+				"    !/^[a-zA-Z0-9_]+$/.test(a)\n" +
+				"  ) {\n" +
+				"    throw new Error(\"bad\");\n" +
+				"  }\n" +
+				"  assertSafeIdent(b, \"schema\");\n" +
+				"  await client.query(`CREATE SCHEMA \"${a}\" AUTHORIZATION \"${b}\"`);\n" +
+				"}\n",
+		},
 	}
 
 	for _, tc := range safeCases {
@@ -277,6 +382,26 @@ func TestSQLiRule_JSTSSafeGuardsAndUnsafeQueries(t *testing.T) {
 		{
 			name: "mixed safe and unsafe interpolations",
 			body: "async function q(db: any, role: \"anon\" | \"authenticated\", uid: string) {\n  await db.query(`SET LOCAL ROLE ${role}; SELECT * FROM t WHERE id = ${uid}`);\n}\n",
+		},
+		{
+			name: "exported helper even when called with literals",
+			body: "export async function setRole(client: any, role: string) {\n  await client.query(`SET LOCAL ROLE ${role}`);\n}\nasync function main(client: any) {\n  await setRole(client, \"anon\");\n}\n",
+		},
+		{
+			name: "private helper with one non-literal call site",
+			body: "async function setRole(client: any, role: string) {\n  await client.query(`SET LOCAL ROLE ${role}`);\n}\nasync function main(client: any, reqRole: string) {\n  await setRole(client, \"anon\");\n  await setRole(client, reqRole);\n}\n",
+		},
+		{
+			name: "guard inside closed if block does not leak",
+			body: "async function q(db: any, s: string, check: boolean) {\n  if (check) {\n    if (!/^[a-z_]+$/.test(s)) throw new Error();\n  }\n  await db.query(`DROP SCHEMA ${s}`);\n}\n",
+		},
+		{
+			name: "conditional exit inside guard block",
+			body: "async function q(db: any, s: string, strict: boolean) {\n  if (!/^[a-z_]+$/.test(s)) {\n    if (strict) throw new Error();\n  }\n  await db.query(`DROP SCHEMA ${s}`);\n}\n",
+		},
+		{
+			name: "helper with unvalidated second return path",
+			body: "function maybeIdent(ident: string, bypass: boolean): string {\n  if (bypass) return ident;\n  if (!/^[a-z_]+$/.test(ident)) throw new Error();\n  return ident;\n}\nasync function q(db: any, s: string, bypass: boolean) {\n  await db.query(`CREATE SCHEMA ${maybeIdent(s, bypass)}`);\n}\n",
 		},
 	}
 

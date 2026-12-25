@@ -9,8 +9,9 @@ import (
 // concatenated into the JS/TS SQL query call starting at matchStart is
 // provably constrained to safe SQL identifiers or static literals (via strict
 // anchored regex validation, static literal allowlists/unions, local safe
-// constants, or proven file-local validator helpers). Fail-closed: any
-// unparseable construct or unvalidated expression returns false.
+// constants, closed-world file-private helper call sites, or proven file-local
+// validator helpers). Fail-closed: any unparseable construct or unvalidated
+// expression returns false.
 func isSafeJSTSSQLMatch(source string, matchStart int) bool {
 	if matchStart < 0 || matchStart >= len(source) {
 		return false
@@ -24,29 +25,240 @@ func isSafeJSTSSQLMatch(source string, matchStart int) bool {
 		return false
 	}
 
-	proofs := collectJSFileProofs(source)
-	scopeStart, params, scopeDepth := enclosingJSScope(source, matchStart)
-	provenVars := make(map[string]int) // var/path -> earliest proof offset (-1 = param/file const)
+	masked := maskJSNonCode(source)
+	proofs := collectJSFileProofs(source, masked)
+	scopes := enclosingJSScopes(source, masked, matchStart)
 
+	activeVars := make(map[string]bool)
 	for k := range proofs.safeConsts {
-		provenVars[k] = -1
+		activeVars[k] = true
 	}
-	for pName, pType := range params {
-		if isSafeTypeAnnotation(pType, proofs.safeTypes) {
-			provenVars[pName] = -1
+
+	for idx, sc := range scopes {
+		// Inner function parameters shadow outer variables of the same name
+		// unless the parameter itself is proven safe.
+		if idx > 0 {
+			for _, p := range sc.paramNames {
+				delete(activeVars, p)
+			}
+		}
+		for pName, pType := range sc.typedParams {
+			if isSafeTypeAnnotation(pType, proofs.safeTypes) {
+				activeVars[pName] = true
+			}
+		}
+		if sc.name != "" {
+			for pName := range provenPrivateHelperParams(source, masked, sc, proofs) {
+				activeVars[pName] = true
+			}
+		}
+		endOffset := matchStart
+		if sc.bodyEnd < endOffset {
+			endOffset = sc.bodyEnd
+		}
+		if sc.bodyStart >= 0 && sc.bodyStart <= endOffset {
+			activeVars = collectBlockScopedProofs(source, masked, sc.bodyStart, endOffset, proofs, activeVars)
 		}
 	}
 
-	if scopeStart >= 0 && scopeStart <= matchStart {
-		collectScopeProofs(source, scopeStart, matchStart, scopeDepth, proofs, provenVars)
-	}
-
 	for _, rawExpr := range dynExprs {
-		if !isSafeSQLDynamicExpr(rawExpr, proofs, provenVars) {
+		if !isSafeSQLDynamicExpr(rawExpr, proofs, activeVars) {
 			return false
 		}
 	}
 	return true
+}
+
+// maskJSNonCode returns a byte-identical-length copy of src with comments,
+// string literals, regex literals, and template literal static text blanked
+// to spaces (preserving '\n' and all '${...}' interpolation code bytes).
+func maskJSNonCode(src string) string {
+	out := []byte(src)
+	n := len(src)
+	var tplBraceStack []int // >0 means we're inside a ${...} interpolation at that brace depth
+
+	blank := func(from, to int) {
+		for k := from; k < to && k < n; k++ {
+			if out[k] != '\n' {
+				out[k] = ' '
+			}
+		}
+	}
+
+	i := 0
+	for i < n {
+		ch := src[i]
+		if ch == '/' && i+1 < n && src[i+1] == '/' {
+			start := i
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			blank(start, i)
+			continue
+		}
+		if ch == '/' && i+1 < n && src[i+1] == '*' {
+			start := i
+			i += 2
+			for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
+				i++
+			}
+			if i+1 < n {
+				i += 2
+			} else {
+				i = n
+			}
+			blank(start, i)
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			start := i
+			i++
+			for i < n {
+				if src[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if src[i] == ch {
+					i++
+					break
+				}
+				if src[i] == '\n' {
+					break
+				}
+				i++
+			}
+			blank(start, i)
+			continue
+		}
+		if ch == '`' {
+			blank(i, i+1)
+			i++
+			i = maskTemplateBody(src, out, i, &tplBraceStack)
+			continue
+		}
+		if ch == '/' && isRegexStartContext(src, i) {
+			if end := skipJSRegex(src, i); end > i {
+				blank(i, end)
+				i = end
+				continue
+			}
+		}
+		if ch == '{' && len(tplBraceStack) > 0 {
+			tplBraceStack[len(tplBraceStack)-1]++
+		} else if ch == '}' && len(tplBraceStack) > 0 {
+			tplBraceStack[len(tplBraceStack)-1]--
+			if tplBraceStack[len(tplBraceStack)-1] == 0 {
+				tplBraceStack = tplBraceStack[:len(tplBraceStack)-1]
+				blank(i, i+1)
+				i++
+				i = maskTemplateBody(src, out, i, &tplBraceStack)
+				continue
+			}
+		}
+		i++
+	}
+	return string(out)
+}
+
+func maskTemplateBody(src string, out []byte, i int, tplBraceStack *[]int) int {
+	n := len(src)
+	for i < n {
+		c := src[i]
+		if c == '\\' && i+1 < n {
+			if out[i] != '\n' {
+				out[i] = ' '
+			}
+			if out[i+1] != '\n' {
+				out[i+1] = ' '
+			}
+			i += 2
+			continue
+		}
+		if c == '`' {
+			out[i] = ' '
+			return i + 1
+		}
+		if c == '$' && i+1 < n && src[i+1] == '{' {
+			out[i] = ' '
+			out[i+1] = ' '
+			*tplBraceStack = append(*tplBraceStack, 1)
+			return i + 2
+		}
+		if out[i] != '\n' {
+			out[i] = ' '
+		}
+		i++
+	}
+	return n
+}
+
+func isRegexStartContext(src string, pos int) bool {
+	j := pos - 1
+	for j >= 0 && (src[j] == ' ' || src[j] == '\t' || src[j] == '\n' || src[j] == '\r') {
+		j--
+	}
+	if j < 0 {
+		return true
+	}
+	ch := src[j]
+	switch ch {
+	case '(', '[', '{', ',', ';', ':', '=', '!', '?', '&', '|', '~', '^', '+', '-', '*', '%', '<', '>':
+		return true
+	case ')', ']', '}':
+		return false
+	}
+	// Check preceding keyword (return, throw, case, typeof, in, of, new, void, delete)
+	end := j + 1
+	for j >= 0 && isJSIdentChar(src[j]) {
+		j--
+	}
+	word := src[j+1 : end]
+	switch word {
+	case "return", "throw", "case", "typeof", "in", "of", "new", "void", "delete", "yield", "await", "else", "do":
+		return true
+	}
+	return false
+}
+
+func isJSIdentChar(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+		(ch >= '0' && ch <= '9') || ch == '_' || ch == '$'
+}
+
+func skipJSRegex(s string, start int) int {
+	if start >= len(s) || s[start] != '/' {
+		return start
+	}
+	if start+1 < len(s) && (s[start+1] == '/' || s[start+1] == '*') {
+		return start
+	}
+	inClass := false
+	for i := start + 1; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\n' {
+			return start
+		}
+		if ch == '\\' {
+			i++
+			continue
+		}
+		if ch == '[' {
+			inClass = true
+			continue
+		}
+		if ch == ']' {
+			inClass = false
+			continue
+		}
+		if ch == '/' && !inClass {
+			end := i + 1
+			for end < len(s) && s[end] >= 'a' && s[end] <= 'z' {
+				end++
+			}
+			return end
+		}
+	}
+	return start
 }
 
 func extractFirstCallArg(source string, from int) (string, bool) {
@@ -193,6 +405,60 @@ func skipJSTemplateInterp(s string, start int) int {
 	return start - 1
 }
 
+// findMatchingDelimiterJS finds the matching closing delimiter using the
+// code-masked string (so comments, strings, templates, and regexes never interfere).
+func findMatchingDelimiterJS(masked string, openIdx int, openCh, closeCh byte) int {
+	if openIdx < 0 || openIdx >= len(masked) || masked[openIdx] != openCh {
+		return -1
+	}
+	depth := 1
+	for i := openIdx + 1; i < len(masked); i++ {
+		c := masked[i]
+		if c == openCh {
+			depth++
+		} else if c == closeCh {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func findMatchingBraceJS(masked string, openIdx int) int {
+	return findMatchingDelimiterJS(masked, openIdx, '{', '}')
+}
+
+func findMatchingParenJS(masked string, openIdx int) int {
+	return findMatchingDelimiterJS(masked, openIdx, '(', ')')
+}
+
+func findMatchingAngleJS(masked string, openIdx int) int {
+	if openIdx < 0 || openIdx >= len(masked) || masked[openIdx] != '<' {
+		return -1
+	}
+	depth := 1
+	for i := openIdx + 1; i < len(masked); i++ {
+		c := masked[i]
+		if c == '<' {
+			depth++
+		} else if c == '>' {
+			// Skip arrow '=>'
+			if i > 0 && masked[i-1] == '=' {
+				continue
+			}
+			depth--
+			if depth == 0 {
+				return i
+			}
+		} else if c == ';' || c == '{' {
+			return -1
+		}
+	}
+	return -1
+}
+
 // extractDynamicSQLExprs splits a JS/TS expression on top-level '+' and extracts
 // every non-literal operand and every `${...}` interpolation inside template literals.
 func extractDynamicSQLExprs(expr string) ([]string, bool) {
@@ -301,6 +567,64 @@ func splitTopLevelPlus(expr string) ([]string, bool) {
 	return parts, true
 }
 
+func splitTopLevelComma(s string) []string {
+	var parts []string
+	paren, brace, bracket, angle := 0, 0, 0, 0
+	last := 0
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\'' || ch == '"' {
+			end := skipJSString(s, i)
+			if end > i {
+				i = end - 1
+				continue
+			}
+		}
+		if ch == '`' {
+			end := skipJSTemplate(s, i)
+			if end > i {
+				i = end - 1
+				continue
+			}
+		}
+		switch ch {
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '{':
+			brace++
+		case '}':
+			if brace > 0 {
+				brace--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 && (i == 0 || s[i-1] != '=') {
+				angle--
+			}
+		case ',':
+			if paren == 0 && brace == 0 && bracket == 0 && angle == 0 {
+				parts = append(parts, s[last:i])
+				last = i + 1
+			}
+		}
+	}
+	if last <= len(s) {
+		parts = append(parts, s[last:])
+	}
+	return parts
+}
+
 func stripOuterBalancedParens(s string) string {
 	s = strings.TrimSpace(s)
 	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") {
@@ -375,6 +699,41 @@ func unquoteJSString(s string) (string, bool) {
 		return s[1 : len(s)-1], true
 	}
 	return "", false
+}
+
+func stripJSCommentsOnly(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '\'' || ch == '"' {
+			end := skipJSString(s, i)
+			if end > i {
+				b.WriteString(s[i:end])
+				i = end - 1
+				continue
+			}
+		}
+		if ch == '/' && i+1 < len(s) && s[i+1] == '/' {
+			for i < len(s) && s[i] != '\n' {
+				i++
+			}
+			if i < len(s) {
+				b.WriteByte('\n')
+			}
+			continue
+		}
+		if ch == '/' && i+1 < len(s) && s[i+1] == '*' {
+			if end := strings.Index(s[i+2:], "*/"); end >= 0 {
+				i = i + 2 + end + 1
+				b.WriteByte(' ')
+				continue
+			}
+			break
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
 }
 
 var safeSQLLiteralRe = regexp.MustCompile(`^[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?$`)
@@ -485,7 +844,6 @@ func parseSafeRegexAtom(s string, pos int) (int, bool) {
 		}
 	}
 	if isSafeRegexLitChar(ch) {
-		// Reject literal "--" SQL comment sequence
 		if ch == '-' && pos+1 < len(s) && s[pos+1] == '-' {
 			return pos, false
 		}
@@ -506,7 +864,6 @@ func parseSafeCharClass(s string, pos int) (int, bool) {
 			return pos, false
 		}
 		pos = next
-		// Check range a-b
 		if pos+1 < len(s) && s[pos] == '-' && s[pos+1] != ']' {
 			endCh, afterEnd, ok := readSafeClassChar(s, pos+1)
 			if !ok || !isSafeCharRange(startCh, endCh) {
@@ -596,170 +953,369 @@ type jsFileProofs struct {
 	safeRegexes         map[string]bool
 	safeArrays          map[string]bool
 	safeSets            map[string]bool
+	safeMaps            map[string]bool
 	safeConsts          map[string]bool
-	assertValidators    map[string]bool
+	assertValidators    map[string]int // fn name -> validated param index
 	returningValidators map[string]bool
 }
 
 var (
-	tsTypeAliasRe      = regexp.MustCompile(`\btype\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([^;\n]+)`)
+	tsTypeDeclStartRe  = regexp.MustCompile(`\btype\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=`)
+	tsEnumDeclStartRe  = regexp.MustCompile(`\benum\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\{`)
 	tsConstRegexLitRe  = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*RegExp\s*)?=\s*/((?:\\.|[^/\\\n])+)/([a-z]*)(?:[^A-Za-z0-9_$]|$)`)
 	tsConstNewRegExpRe = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*RegExp\s*)?=\s*new\s+RegExp\s*\(\s*("(?:\\.|[^"\\])+"|'(?:\\.|[^'\\])+')\s*(?:,\s*("[a-z]*"|'[a-z]*'))?\s*\)`)
-	tsConstSetRe       = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=\n]+)?=\s*new\s+Set(?:\s*<[^>]+>)?\s*\(\s*(\[[^\]]*\]|[A-Za-z_$][A-Za-z0-9_$]*)\s*\)`)
-	tsConstArrayRe     = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=\n]+)?=\s*(?:Object\.freeze\s*\(\s*)?(\[[^\]]*\])(?:\s*\))?(?:\s+as\s+const)?`)
+	tsConstSetRe       = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=\n]+)?=\s*new\s+Set(?:\s*<[^>]+>)?\s*\(\s*(\[[\s\S]*?\]|[A-Za-z_$][A-Za-z0-9_$]*)\s*\)`)
+	tsConstMapRe       = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=\n]+)?=\s*new\s+Map(?:\s*<[^>]+>)?\s*\(\s*(\[[\s\S]*?\])\s*\)`)
+	tsConstArrayRe     = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=\n]+)?=\s*(?:Object\.freeze\s*\(\s*)?(\[[\s\S]*?\])(?:\s*\))?(?:\s+as\s+const)?`)
 	tsConstStringRe    = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*string\s*)?=\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`)
 	tsTypeOfArrRe      = regexp.MustCompile(`^\(?\s*typeof\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\)?\s*\[\s*number\s*\]$`)
-	tsValidatorFnRe    = regexp.MustCompile(`\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*[^,)]+)?(?:\s*,[^)]*)?\)\s*(?::[^{]+)?\{`)
-	tsValidatorArrowRe = regexp.MustCompile(`\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*:\s*[^,)]+)?(?:\s*,[^)]*)?\)\s*(?::[^=>{]+)?=>\s*\{`)
+	tsEnumMemberRe     = regexp.MustCompile(`^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')\s*$`)
 )
 
-func collectJSFileProofs(source string) jsFileProofs {
+func collectJSFileProofs(source, masked string) jsFileProofs {
 	p := jsFileProofs{
 		safeTypes:           make(map[string]bool),
 		safeRegexes:         make(map[string]bool),
 		safeArrays:          make(map[string]bool),
 		safeSets:            make(map[string]bool),
+		safeMaps:            make(map[string]bool),
 		safeConsts:          make(map[string]bool),
-		assertValidators:    make(map[string]bool),
+		assertValidators:    make(map[string]int),
 		returningValidators: make(map[string]bool),
 	}
 
-	for _, m := range tsConstRegexLitRe.FindAllStringSubmatch(source, -1) {
-		if isStrictSafeSQLRegex(m[2], m[3]) {
-			p.safeRegexes[m[1]] = true
+	// Regex literal & new RegExp constants (run on raw source but verify offset is in code)
+	for _, loc := range tsConstRegexLitRe.FindAllStringSubmatchIndex(source, -1) {
+		if loc[0] >= len(masked) || masked[loc[0]] == ' ' {
+			continue
+		}
+		name := source[loc[2]:loc[3]]
+		pat := source[loc[4]:loc[5]]
+		flags := source[loc[6]:loc[7]]
+		if isStrictSafeSQLRegex(pat, flags) {
+			p.safeRegexes[name] = true
 		}
 	}
-	for _, m := range tsConstNewRegExpRe.FindAllStringSubmatch(source, -1) {
-		pat, ok := unquoteJSString(m[2])
+	for _, loc := range tsConstNewRegExpRe.FindAllStringSubmatchIndex(source, -1) {
+		if loc[0] >= len(masked) || masked[loc[0]] == ' ' {
+			continue
+		}
+		name := source[loc[2]:loc[3]]
+		pat, ok := unquoteJSString(source[loc[4]:loc[5]])
 		if !ok {
 			continue
 		}
 		flags := ""
-		if m[3] != "" {
-			flags, _ = unquoteJSString(m[3])
+		if loc[6] >= 0 && loc[7] > loc[6] {
+			flags, _ = unquoteJSString(source[loc[6]:loc[7]])
 		}
 		if isStrictSafeSQLRegex(pat, flags) {
-			p.safeRegexes[m[1]] = true
-		}
-	}
-	for _, m := range tsConstArrayRe.FindAllStringSubmatch(source, -1) {
-		if isSafeLiteralArray(m[2]) {
-			p.safeArrays[m[1]] = true
-		}
-	}
-	for _, m := range tsConstSetRe.FindAllStringSubmatch(source, -1) {
-		arg := strings.TrimSpace(m[2])
-		if strings.HasPrefix(arg, "[") {
-			if isSafeLiteralArray(arg) {
-				p.safeSets[m[1]] = true
-			}
-		} else if p.safeArrays[arg] {
-			p.safeSets[m[1]] = true
-		}
-	}
-	for _, m := range tsConstStringRe.FindAllStringSubmatch(source, -1) {
-		if val, ok := unquoteJSString(m[2]); ok && isSafeSQLLiteral(val) {
-			p.safeConsts[m[1]] = true
-		}
-	}
-	for _, m := range tsTypeAliasRe.FindAllStringSubmatch(source, -1) {
-		rhs := strings.TrimSpace(m[2])
-		if isSafeTypeAnnotation(rhs, p.safeTypes) {
-			p.safeTypes[m[1]] = true
-			continue
-		}
-		if tm := tsTypeOfArrRe.FindStringSubmatch(rhs); len(tm) > 1 && p.safeArrays[tm[1]] {
-			p.safeTypes[m[1]] = true
+			p.safeRegexes[name] = true
 		}
 	}
 
-	// File-local validator helper functions
-	collectValidator := func(name, param string, openBrace int) {
-		closeBrace := findMatchingBraceJS(source, openBrace)
+	// Arrays, Sets, Maps (comments stripped inside brackets)
+	for _, loc := range tsConstArrayRe.FindAllStringSubmatchIndex(source, -1) {
+		if loc[0] >= len(masked) || masked[loc[0]] == ' ' {
+			continue
+		}
+		name := source[loc[2]:loc[3]]
+		arr := stripJSCommentsOnly(source[loc[4]:loc[5]])
+		if isSafeLiteralArray(arr) {
+			p.safeArrays[name] = true
+		}
+	}
+	for _, loc := range tsConstSetRe.FindAllStringSubmatchIndex(source, -1) {
+		if loc[0] >= len(masked) || masked[loc[0]] == ' ' {
+			continue
+		}
+		name := source[loc[2]:loc[3]]
+		arg := strings.TrimSpace(stripJSCommentsOnly(source[loc[4]:loc[5]]))
+		if strings.HasPrefix(arg, "[") {
+			if isSafeLiteralArray(arg) {
+				p.safeSets[name] = true
+			}
+		} else if p.safeArrays[arg] {
+			p.safeSets[name] = true
+		}
+	}
+	for _, loc := range tsConstMapRe.FindAllStringSubmatchIndex(source, -1) {
+		if loc[0] >= len(masked) || masked[loc[0]] == ' ' {
+			continue
+		}
+		name := source[loc[2]:loc[3]]
+		entries := stripJSCommentsOnly(source[loc[4]:loc[5]])
+		if isSafeLiteralMapEntries(entries) {
+			p.safeMaps[name] = true
+		}
+	}
+
+	// Static string constants
+	for _, loc := range tsConstStringRe.FindAllStringSubmatchIndex(source, -1) {
+		if loc[0] >= len(masked) || masked[loc[0]] == ' ' {
+			continue
+		}
+		name := source[loc[2]:loc[3]]
+		if val, ok := unquoteJSString(source[loc[4]:loc[5]]); ok && isSafeSQLLiteral(val) {
+			p.safeConsts[name] = true
+		}
+	}
+
+	// Multi-line type aliases (`type PgRole =\n  | "anon"\n  | "authenticated";`)
+	for _, loc := range tsTypeDeclStartRe.FindAllStringSubmatchIndex(masked, -1) {
+		name := source[loc[2]:loc[3]]
+		rhs := extractTypeAliasRHS(source, loc[1])
+		rhs = strings.TrimSpace(stripJSCommentsOnly(rhs))
+		if rhs == "" {
+			continue
+		}
+		if isSafeTypeAnnotation(rhs, p.safeTypes) {
+			p.safeTypes[name] = true
+			continue
+		}
+		if tm := tsTypeOfArrRe.FindStringSubmatch(rhs); len(tm) > 1 && p.safeArrays[tm[1]] {
+			p.safeTypes[name] = true
+		}
+	}
+
+	// Safe string enums
+	for _, loc := range tsEnumDeclStartRe.FindAllStringSubmatchIndex(masked, -1) {
+		name := source[loc[2]:loc[3]]
+		openBrace := loc[1] - 1
+		closeBrace := findMatchingBraceJS(masked, openBrace)
 		if closeBrace <= openBrace {
-			return
+			continue
 		}
-		body := source[openBrace+1 : closeBrace]
-		if !bodyValidatesParamWithThrow(body, param, p) {
-			return
-		}
-		p.assertValidators[name] = true
-		retRe := regexp.MustCompile(`\breturn\s+` + regexp.QuoteMeta(param) + `\s*;`)
-		if retRe.MatchString(body) {
-			p.returningValidators[name] = true
+		body := stripJSCommentsOnly(source[openBrace+1 : closeBrace])
+		members := collectSafeEnumMembers(body)
+		if len(members) > 0 {
+			p.safeTypes[name] = true
+			for _, m := range members {
+				p.safeConsts[name+"."+m] = true
+			}
 		}
 	}
-	for _, loc := range tsValidatorFnRe.FindAllStringSubmatchIndex(source, -1) {
-		name := source[loc[2]:loc[3]]
-		param := source[loc[4]:loc[5]]
-		collectValidator(name, param, loc[1]-1)
-	}
-	for _, loc := range tsValidatorArrowRe.FindAllStringSubmatchIndex(source, -1) {
-		name := source[loc[2]:loc[3]]
-		param := source[loc[4]:loc[5]]
-		collectValidator(name, param, loc[1]-1)
+
+	// File-local helper validators (assertion helpers + safe-returning helpers)
+	decls := collectJSFunctionDecls(source, masked)
+	for _, fn := range decls {
+		if fn.name == "" || fn.bodyStart < 0 || fn.bodyEnd <= fn.bodyStart {
+			continue
+		}
+		body := source[fn.bodyStart:fn.bodyEnd]
+		bodyMasked := masked[fn.bodyStart:fn.bodyEnd]
+		if paramIdx, ok := findValidatedParamIndex(body, bodyMasked, fn.paramNames, p); ok {
+			p.assertValidators[fn.name] = paramIdx
+		}
+		if allReturnsProvenSafe(source, masked, fn, p) {
+			p.returningValidators[fn.name] = true
+		}
 	}
 
 	return p
 }
 
-func bodyValidatesParamWithThrow(body, param string, proofs jsFileProofs) bool {
-	ifConds := extractEarlyExitIfConds(body)
-	for _, cond := range ifConds {
-		vars := provenVarsFromNegativeGuard(cond, proofs)
-		if vars[param] {
-			return true
+func extractTypeAliasRHS(source string, start int) string {
+	end := start
+	for end < len(source) {
+		ch := source[end]
+		if ch == ';' {
+			break
 		}
-	}
-	return false
-}
-
-func findMatchingBraceJS(s string, openIdx int) int {
-	if openIdx < 0 || openIdx >= len(s) || s[openIdx] != '{' {
-		return -1
-	}
-	depth := 1
-	for i := openIdx + 1; i < len(s); i++ {
-		ch := s[i]
-		if ch == '/' && i+1 < len(s) && s[i+1] == '/' {
-			for i < len(s) && s[i] != '\n' {
-				i++
+		if ch == '\n' {
+			// Check if next non-blank/comment line continues the union with '|'
+			next := end + 1
+			for next < len(source) && (source[next] == ' ' || source[next] == '\t' || source[next] == '\r' || source[next] == '\n') {
+				next++
 			}
-			continue
-		}
-		if ch == '/' && i+1 < len(s) && s[i+1] == '*' {
-			if end := strings.Index(s[i+2:], "*/"); end >= 0 {
-				i = i + 2 + end + 1
+			prevTrim := strings.TrimSpace(source[start:end])
+			if strings.HasSuffix(prevTrim, "|") || prevTrim == "" || (next < len(source) && source[next] == '|') {
+				end++
 				continue
 			}
-			return -1
+			break
 		}
-		if ch == '\'' || ch == '"' {
-			end := skipJSString(s, i)
-			if end <= i {
-				return -1
-			}
-			i = end - 1
+		end++
+	}
+	return source[start:end]
+}
+
+func collectSafeEnumMembers(body string) []string {
+	var members []string
+	for _, raw := range strings.Split(body, ",") {
+		item := strings.TrimSpace(raw)
+		if item == "" {
 			continue
 		}
-		if ch == '`' {
-			end := skipJSTemplate(s, i)
-			if end <= i {
-				return -1
-			}
-			i = end - 1
-			continue
+		m := tsEnumMemberRe.FindStringSubmatch(item)
+		if len(m) != 3 {
+			return nil
 		}
-		if ch == '{' {
-			depth++
-		} else if ch == '}' {
-			depth--
-			if depth == 0 {
-				return i
+		val, ok := unquoteJSString(m[2])
+		if !ok || !isSafeSQLLiteral(val) {
+			return nil
+		}
+		members = append(members, m[1])
+	}
+	return members
+}
+
+func isSafeLiteralMapEntries(entries string) bool {
+	entries = strings.TrimSpace(entries)
+	if !strings.HasPrefix(entries, "[") || !strings.HasSuffix(entries, "]") {
+		return false
+	}
+	inner := strings.TrimSpace(entries[1 : len(entries)-1])
+	if inner == "" {
+		return false
+	}
+	count := 0
+	i := 0
+	for i < len(inner) {
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == '\n' || inner[i] == '\r' || inner[i] == ',') {
+			i++
+		}
+		if i >= len(inner) {
+			break
+		}
+		if inner[i] != '[' {
+			return false
+		}
+		end := strings.IndexByte(inner[i:], ']')
+		if end < 0 {
+			return false
+		}
+		pair := splitTopLevelComma(inner[i+1 : i+end])
+		if len(pair) < 2 {
+			return false
+		}
+		val, ok := unquoteJSString(pair[1])
+		if !ok || !isSafeSQLLiteral(val) {
+			return false
+		}
+		count++
+		i += end + 1
+	}
+	return count > 0
+}
+
+func findValidatedParamIndex(body, bodyMasked string, paramNames []string, proofs jsFileProofs) (int, bool) {
+	if len(paramNames) == 0 {
+		return -1, false
+	}
+	// Collect top-level early-exit guard conditions inside the validator body
+	proven := make(map[string]bool)
+	lines := strings.Split(body, "\n")
+	maskedLines := strings.Split(bodyMasked, "\n")
+	offset := 0
+	depth := 0
+	for i := 0; i < len(lines); i++ {
+		if depth == 0 {
+			if cond, _, isExit := parseEarlyExitIfAt(body, bodyMasked, offset); isExit {
+				for k := range provenVarsFromNegativeGuard(cond, proofs) {
+					proven[k] = true
+				}
 			}
+		}
+		ml := maskedLines[i]
+		for j := 0; j < len(ml); j++ {
+			if ml[j] == '{' {
+				depth++
+			} else if ml[j] == '}' && depth > 0 {
+				depth--
+			}
+		}
+		offset += len(lines[i]) + 1
+	}
+	for idx, p := range paramNames {
+		if proven[p] {
+			return idx, true
 		}
 	}
-	return -1
+	return -1, false
+}
+
+// allReturnsProvenSafe checks whether fn has at least one `return <expr>`
+// statement and every return path returns a value provably SQL-safe inside fn.
+func allReturnsProvenSafe(source, masked string, fn jsFuncDecl, proofs jsFileProofs) bool {
+	if fn.bodyStart < 0 || fn.bodyEnd <= fn.bodyStart {
+		return false
+	}
+	retRe := regexp.MustCompile(`\breturn\b`)
+	matches := retRe.FindAllStringIndex(masked[fn.bodyStart:fn.bodyEnd], -1)
+	if len(matches) == 0 {
+		return false
+	}
+	baseVars := make(map[string]bool)
+	for k := range proofs.safeConsts {
+		baseVars[k] = true
+	}
+	for pName, pType := range fn.typedParams {
+		if isSafeTypeAnnotation(pType, proofs.safeTypes) {
+			baseVars[pName] = true
+		}
+	}
+	for _, m := range matches {
+		retStart := fn.bodyStart + m[1]
+		// Skip whitespace
+		for retStart < fn.bodyEnd && (source[retStart] == ' ' || source[retStart] == '\t' || source[retStart] == '\r') {
+			retStart++
+		}
+		// Bare `return;` or `return\n` disqualifies
+		if retStart >= fn.bodyEnd || source[retStart] == ';' || source[retStart] == '\n' || source[retStart] == '}' {
+			return false
+		}
+		exprEnd := retStart
+		paren, brace, bracket := 0, 0, 0
+		for exprEnd < fn.bodyEnd {
+			ch := masked[exprEnd]
+			if ch == '(' {
+				paren++
+			} else if ch == ')' && paren > 0 {
+				paren--
+			} else if ch == '{' {
+				brace++
+			} else if ch == '}' {
+				if brace == 0 {
+					break
+				}
+				brace--
+			} else if ch == '[' {
+				bracket++
+			} else if ch == ']' && bracket > 0 {
+				bracket--
+			} else if (ch == ';' || ch == '\n') && paren == 0 && brace == 0 && bracket == 0 {
+				break
+			}
+			exprEnd++
+		}
+		retExpr := strings.TrimSpace(source[retStart:exprEnd])
+		if retExpr == "" {
+			return false
+		}
+		varsAtRet := collectBlockScopedProofs(source, masked, fn.bodyStart, fn.bodyStart+m[0], proofs, copyBoolMap(baseVars))
+		if !isSafeSQLReturnExpr(retExpr, proofs, varsAtRet) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeSQLReturnExpr(expr string, proofs jsFileProofs, provenVars map[string]bool) bool {
+	if isSafeSQLDynamicExpr(expr, proofs, provenVars) {
+		return true
+	}
+	// Allow returning a double-quoted validated identifier: `"${ident}"` or '"' + ident + '"'
+	dyn, ok := extractDynamicSQLExprs(expr)
+	if !ok || len(dyn) == 0 {
+		return false
+	}
+	for _, d := range dyn {
+		if !isSafeSQLDynamicExpr(d, proofs, provenVars) {
+			return false
+		}
+	}
+	return true
 }
 
 func isSafeLiteralArray(arr string) bool {
@@ -811,51 +1367,496 @@ func isSafeTypeAnnotation(t string, safeTypes map[string]bool) bool {
 	return count > 0
 }
 
-var (
-	tsFuncSigRe = regexp.MustCompile(`(?:function\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\(([^)]*)\)|\(\s*([^)]*)\s*\)\s*(?::[^{]+)?=>)\s*(?::[^{]+)?\{`)
-	tsParamRe   = regexp.MustCompile(`^\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\??\s*:\s*(.+)$`)
-)
-
-func enclosingJSScope(source string, matchStart int) (scopeStart int, params map[string]string, depth int) {
-	params = make(map[string]string)
-	// Find the innermost enclosing function whose body contains matchStart.
-	bestStart := -1
-	bestLen := len(source) + 1
-	for _, loc := range tsFuncSigRe.FindAllStringSubmatchIndex(source, -1) {
-		openBrace := loc[1] - 1
-		if openBrace >= matchStart {
-			continue
-		}
-		closeBrace := findMatchingBraceJS(source, openBrace)
-		if closeBrace < matchStart {
-			continue
-		}
-		if closeBrace-openBrace < bestLen {
-			bestLen = closeBrace - openBrace
-			bestStart = openBrace + 1
-			paramStr := ""
-			if loc[2] >= 0 && loc[3] > loc[2] {
-				paramStr = source[loc[2]:loc[3]]
-			} else if loc[4] >= 0 && loc[5] > loc[4] {
-				paramStr = source[loc[4]:loc[5]]
-			}
-			params = parseTSParams(paramStr)
-		}
-	}
-	if bestStart >= 0 {
-		return bestStart, params, 0
-	}
-	return 0, params, 0
+type jsFuncDecl struct {
+	name        string
+	declStart   int
+	bodyStart   int
+	bodyEnd     int
+	paramNames  []string
+	typedParams map[string]string
+	exported    bool
 }
 
-func parseTSParams(paramStr string) map[string]string {
+var (
+	tsNamedFnStartRe = regexp.MustCompile(`\b(?:(export)\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*`)
+	tsArrowAssignRe  = regexp.MustCompile(`\b(?:(export)\s+)?const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?`)
+	tsAnonFnOrArrow  = regexp.MustCompile(`(?:async\s+)?(?:function\s*)?\(`)
+)
+
+func collectJSFunctionDecls(source, masked string) []jsFuncDecl {
+	var decls []jsFuncDecl
+	seenBodies := make(map[int]bool)
+
+	addDecl := func(d jsFuncDecl) {
+		if d.bodyStart < 0 || d.bodyEnd <= d.bodyStart || seenBodies[d.bodyStart] {
+			return
+		}
+		seenBodies[d.bodyStart] = true
+		decls = append(decls, d)
+	}
+
+	// 1. Named function declarations (handles generics <T>, multi-line params, complex return types)
+	for _, loc := range tsNamedFnStartRe.FindAllStringSubmatchIndex(masked, -1) {
+		exported := loc[2] >= 0
+		name := source[loc[4]:loc[5]]
+		pos := loc[1]
+		if pos < len(masked) && masked[pos] == '<' {
+			end := findMatchingAngleJS(masked, pos)
+			if end < 0 {
+				continue
+			}
+			pos = skipWS(masked, end+1)
+		}
+		if pos >= len(masked) || masked[pos] != '(' {
+			continue
+		}
+		parenEnd := findMatchingParenJS(masked, pos)
+		if parenEnd < 0 {
+			continue
+		}
+		openBrace := findFuncBodyBrace(masked, parenEnd+1)
+		if openBrace < 0 {
+			continue
+		}
+		closeBrace := findMatchingBraceJS(masked, openBrace)
+		if closeBrace < 0 {
+			continue
+		}
+		pNames, pTypes := parseTSParamList(source[pos+1 : parenEnd])
+		addDecl(jsFuncDecl{
+			name:        name,
+			declStart:   loc[0],
+			bodyStart:   openBrace + 1,
+			bodyEnd:     closeBrace,
+			paramNames:  pNames,
+			typedParams: pTypes,
+			exported:    exported,
+		})
+	}
+
+	// 2. const fn = (...) => { ... }
+	for _, loc := range tsArrowAssignRe.FindAllStringSubmatchIndex(masked, -1) {
+		exported := loc[2] >= 0
+		name := source[loc[4]:loc[5]]
+		pos := loc[1]
+		if pos < len(masked) && masked[pos] == '<' {
+			end := findMatchingAngleJS(masked, pos)
+			if end < 0 {
+				continue
+			}
+			pos = skipWS(masked, end+1)
+		}
+		if pos >= len(masked) || masked[pos] != '(' {
+			continue
+		}
+		parenEnd := findMatchingParenJS(masked, pos)
+		if parenEnd < 0 {
+			continue
+		}
+		openBrace := findArrowBodyBrace(masked, parenEnd+1)
+		if openBrace < 0 {
+			continue
+		}
+		closeBrace := findMatchingBraceJS(masked, openBrace)
+		if closeBrace < 0 {
+			continue
+		}
+		pNames, pTypes := parseTSParamList(source[pos+1 : parenEnd])
+		addDecl(jsFuncDecl{
+			name:        name,
+			declStart:   loc[0],
+			bodyStart:   openBrace + 1,
+			bodyEnd:     closeBrace,
+			paramNames:  pNames,
+			typedParams: pTypes,
+			exported:    exported,
+		})
+	}
+
+	// 3. Anonymous callbacks / arrow functions (`async (c) => { ... }`, `function (c) { ... }`)
+	for _, loc := range tsAnonFnOrArrow.FindAllStringIndex(masked, -1) {
+		parenStart := loc[1] - 1
+		parenEnd := findMatchingParenJS(masked, parenStart)
+		if parenEnd < 0 {
+			continue
+		}
+		openBrace := findArrowBodyBrace(masked, parenEnd+1)
+		if openBrace < 0 {
+			// Check anonymous `function(...) {`
+			if strings.Contains(masked[loc[0]:parenStart], "function") {
+				openBrace = findFuncBodyBrace(masked, parenEnd+1)
+			}
+		}
+		if openBrace < 0 {
+			continue
+		}
+		closeBrace := findMatchingBraceJS(masked, openBrace)
+		if closeBrace < 0 {
+			continue
+		}
+		pNames, pTypes := parseTSParamList(source[parenStart+1 : parenEnd])
+		addDecl(jsFuncDecl{
+			name:        "",
+			declStart:   loc[0],
+			bodyStart:   openBrace + 1,
+			bodyEnd:     closeBrace,
+			paramNames:  pNames,
+			typedParams: pTypes,
+		})
+	}
+
+	return decls
+}
+
+func skipWS(s string, pos int) int {
+	for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r') {
+		pos++
+	}
+	return pos
+}
+
+func findFuncBodyBrace(masked string, from int) int {
+	paren, brace, bracket, angle := 0, 0, 0, 0
+	for i := from; i < len(masked); i++ {
+		c := masked[i]
+		switch c {
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 && (i == 0 || masked[i-1] != '=') {
+				angle--
+			}
+		case '{':
+			if paren == 0 && bracket == 0 && angle == 0 && brace == 0 {
+				return i
+			}
+			brace++
+		case '}':
+			if brace > 0 {
+				brace--
+			}
+		case ';':
+			if paren == 0 && bracket == 0 && angle == 0 && brace == 0 {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+func findArrowBodyBrace(masked string, from int) int {
+	paren, brace, bracket, angle := 0, 0, 0, 0
+	for i := from; i < len(masked); i++ {
+		c := masked[i]
+		if c == '=' && i+1 < len(masked) && masked[i+1] == '>' && paren == 0 && bracket == 0 && angle == 0 && brace == 0 {
+			after := skipWS(masked, i+2)
+			if after < len(masked) && masked[after] == '{' {
+				return after
+			}
+			return -1
+		}
+		switch c {
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 && (i == 0 || masked[i-1] != '=') {
+				angle--
+			}
+		case '{':
+			brace++
+		case '}':
+			if brace > 0 {
+				brace--
+			}
+		case ';':
+			if paren == 0 && bracket == 0 && angle == 0 && brace == 0 {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+func parseTSParamList(paramStr string) (names []string, typed map[string]string) {
+	typed = make(map[string]string)
+	for _, raw := range splitTopLevelComma(paramStr) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		// Destructured object parameter: `{ role, client }: { role: PgRole; client: Client }`
+		if strings.HasPrefix(p, "{") {
+			closeIdx := strings.IndexByte(p, '}')
+			if closeIdx > 0 {
+				innerFields := p[1:closeIdx]
+				for _, f := range strings.Split(innerFields, ",") {
+					fname := strings.TrimSpace(f)
+					if eq := strings.IndexByte(fname, '='); eq >= 0 {
+						fname = strings.TrimSpace(fname[:eq])
+					}
+					if col := strings.IndexByte(fname, ':'); col >= 0 {
+						fname = strings.TrimSpace(fname[col+1:])
+					}
+					if fname != "" {
+						names = append(names, fname)
+					}
+				}
+				rest := strings.TrimSpace(p[closeIdx+1:])
+				if strings.HasPrefix(rest, ":") {
+					objType := strings.TrimSpace(rest[1:])
+					for k, v := range parseInlineObjectTypeFields(objType) {
+						typed[k] = v
+					}
+				}
+			}
+			continue
+		}
+		// Strip default value at top level (`= ...`)
+		eqIdx := findTopLevelAssign(p)
+		if eqIdx >= 0 {
+			p = strings.TrimSpace(p[:eqIdx])
+		}
+		// Normal param: `name?: Type`
+		colIdx := findTopLevelColonInParam(p)
+		if colIdx >= 0 {
+			name := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(p[:colIdx]), "?"))
+			ptype := strings.TrimSpace(p[colIdx+1:])
+			if name != "" {
+				names = append(names, name)
+				typed[name] = ptype
+				if strings.HasPrefix(ptype, "{") {
+					for k, v := range parseInlineObjectTypeFields(ptype) {
+						typed[name+"."+k] = v
+					}
+				}
+			}
+		} else {
+			name := strings.TrimSpace(strings.TrimSuffix(p, "?"))
+			if name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+	return names, typed
+}
+
+func findTopLevelAssign(s string) int {
+	paren, brace, bracket, angle := 0, 0, 0, 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '{':
+			brace++
+		case '}':
+			if brace > 0 {
+				brace--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 && (i == 0 || s[i-1] != '=') {
+				angle--
+			}
+		case '=':
+			if paren == 0 && brace == 0 && bracket == 0 && angle == 0 {
+				if i+1 < len(s) && (s[i+1] == '>' || s[i+1] == '=') {
+					i++
+					continue
+				}
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func findTopLevelColonInParam(s string) int {
+	paren, brace, bracket, angle := 0, 0, 0, 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '{':
+			brace++
+		case '}':
+			if brace > 0 {
+				brace--
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case '<':
+			angle++
+		case '>':
+			if angle > 0 && (i == 0 || s[i-1] != '=') {
+				angle--
+			}
+		case ':':
+			if paren == 0 && brace == 0 && bracket == 0 && angle == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func parseInlineObjectTypeFields(objType string) map[string]string {
 	out := make(map[string]string)
-	for _, raw := range strings.Split(paramStr, ",") {
-		if m := tsParamRe.FindStringSubmatch(raw); len(m) == 3 {
-			out[m[1]] = strings.TrimSpace(m[2])
+	objType = strings.TrimSpace(objType)
+	if !strings.HasPrefix(objType, "{") || !strings.HasSuffix(objType, "}") {
+		return out
+	}
+	inner := objType[1 : len(objType)-1]
+	for _, field := range strings.FieldsFunc(inner, func(r rune) bool { return r == ';' || r == '\n' }) {
+		f := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(field), ","))
+		if col := strings.IndexByte(f, ':'); col > 0 {
+			k := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(f[:col]), "?"))
+			v := strings.TrimSpace(f[col+1:])
+			if k != "" && v != "" {
+				out[k] = v
+			}
 		}
 	}
 	return out
+}
+
+func enclosingJSScopes(source, masked string, matchStart int) []jsFuncDecl {
+	var chain []jsFuncDecl
+	// Always start with module top-level scope
+	chain = append(chain, jsFuncDecl{
+		name:      "",
+		bodyStart: 0,
+		bodyEnd:   len(source),
+	})
+	var enclosing []jsFuncDecl
+	for _, d := range collectJSFunctionDecls(source, masked) {
+		if d.bodyStart <= matchStart && matchStart <= d.bodyEnd {
+			enclosing = append(enclosing, d)
+		}
+	}
+	// Sort outermost to innermost (descending body size)
+	for i := 0; i < len(enclosing); i++ {
+		for j := i + 1; j < len(enclosing); j++ {
+			lenI := enclosing[i].bodyEnd - enclosing[i].bodyStart
+			lenJ := enclosing[j].bodyEnd - enclosing[j].bodyStart
+			if lenJ > lenI {
+				enclosing[i], enclosing[j] = enclosing[j], enclosing[i]
+			}
+		}
+	}
+	return append(chain, enclosing...)
+}
+
+// provenPrivateHelperParams performs closed-world proof for a strictly
+// file-private helper function: if it is never exported or escaped as a value,
+// has >= 1 direct call site, and every call site passes a safe SQL literal (or
+// file-level safe constant / safe ternary) at parameter index idx, that param
+// is proven safe inside fn.
+func provenPrivateHelperParams(source, masked string, fn jsFuncDecl, proofs jsFileProofs) map[string]bool {
+	if fn.name == "" || fn.exported || len(fn.paramNames) == 0 {
+		return nil
+	}
+	// Check for export { fn } / module.exports / exports.fn
+	qName := regexp.QuoteMeta(fn.name)
+	exportRe := regexp.MustCompile(`(?:export\s*\{[^}]*\b` + qName + `\b|module\.exports\b[^;\n]*\b` + qName + `\b|exports\.` + qName + `\b)`)
+	if exportRe.MatchString(masked) {
+		return nil
+	}
+
+	identRe := regexp.MustCompile(`\b` + qName + `\b`)
+	matches := identRe.FindAllStringIndex(masked, -1)
+	var callSites [][]string
+	for _, m := range matches {
+		// Skip the function's own declaration occurrence
+		if m[0] >= fn.declStart && m[1] <= fn.bodyStart {
+			continue
+		}
+		// Reject property access like obj.setRole(...)
+		if m[0] > 0 && masked[m[0]-1] == '.' {
+			return nil
+		}
+		// Must be a direct call `fnName(...)` (reject escaping as a value)
+		after := skipWS(masked, m[1])
+		if after >= len(masked) || masked[after] != '(' {
+			return nil
+		}
+		parenEnd := findMatchingParenJS(masked, after)
+		if parenEnd < 0 {
+			return nil
+		}
+		args := splitTopLevelComma(source[after+1 : parenEnd])
+		callSites = append(callSites, args)
+	}
+	if len(callSites) == 0 {
+		return nil
+	}
+
+	safeConstMap := make(map[string]bool, len(proofs.safeConsts))
+	for k := range proofs.safeConsts {
+		safeConstMap[k] = true
+	}
+
+	proven := make(map[string]bool)
+	for idx, pName := range fn.paramNames {
+		allSafe := true
+		for _, args := range callSites {
+			if idx >= len(args) {
+				allSafe = false
+				break
+			}
+			arg := strings.TrimSpace(args[idx])
+			if !isSafeSQLDynamicExpr(arg, proofs, safeConstMap) {
+				allSafe = false
+				break
+			}
+		}
+		if allSafe {
+			proven[pName] = true
+		}
+	}
+	return proven
 }
 
 var (
@@ -872,33 +1873,42 @@ var (
 	jsArrInclPosRe    = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*includes\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)$`)
 	jsLitArrInclNegRe = regexp.MustCompile(`^!\s*(\[[^\]]*\])\s*\.\s*includes\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)$`)
 	jsLitArrInclPosRe = regexp.MustCompile(`^(\[[^\]]*\])\s*\.\s*includes\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)$`)
+	jsNotIntRe        = regexp.MustCompile(`^!\s*Number\.isInteger\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)$`)
+	jsPosIntRe        = regexp.MustCompile(`^Number\.isInteger\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)$`)
+	jsNegIdentRe      = regexp.MustCompile(`^!\s*([A-Za-z_$][A-Za-z0-9_$.]*)$`)
+	jsPosIdentRe      = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$.]*)$`)
 	jsNotEqLitRe      = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$.]*)\s*!==?\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')$`)
 	jsEqLitRe         = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$.]*)\s*===?\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')$`)
 	jsExitStmtRe      = regexp.MustCompile(`^\s*(?:throw\b|return\b|process\.exit\s*\(|Deno\.exit\s*\()`)
 	jsForOfLitRe      = regexp.MustCompile(`\bfor\s*\(\s*(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+of\s+(\[[^\]]*\]|[A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+const)?\s*\)\s*\{`)
 	jsAssertCallRe    = regexp.MustCompile(`\bassert\s*\((.+)\)\s*;?\s*$`)
 	jsAssertMatchRe   = regexp.MustCompile(`\bassertMatch\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*,\s*(?:/((?:\\.|[^/\\\n])+)/([a-z]*)|([A-Za-z_$][A-Za-z0-9_$]*))`)
-	jsValidatorCallRe = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)\s*;?$`)
+	jsCallExprRe      = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)\s*\((.*)\)\s*;?$`)
 	jsSQLAssignRe     = regexp.MustCompile(`\b([A-Za-z_$][A-Za-z0-9_$.]*)\s*(?:=|\+=|-=|\*=|/=)`)
-	jsLocalConstLitRe = regexp.MustCompile(`^\s*const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::\s*string\s*)?=\s*(.+?)\s*;?\s*$`)
+	jsLocalConstRe    = regexp.MustCompile(`^\s*const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=\n]+)?=\s*(.+?)\s*;?\s*$`)
+	jsRandomUUIDRe    = regexp.MustCompile(`^crypto\.randomUUID\s*\(\s*\)$`)
+	jsMapGetRe        = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*get\s*\(`)
+	jsPlaceholderRe   = regexp.MustCompile(`\.map\s*\(\s*\(\s*_?\s*,\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*=>\s*` + "`" + `\$\{\s*[A-Za-z_$][A-Za-z0-9_$]*\s*\+\s*1\s*\}` + "`" + `\s*\)\s*\.join\s*\(\s*["'],\s*["']\s*\)`)
 )
 
 func provenVarsFromNegativeGuard(cond string, proofs jsFileProofs) map[string]bool {
+	return provenVarsFromNegativeGuardWithMaps(cond, proofs, nil)
+}
+
+func provenVarsFromNegativeGuardWithMaps(cond string, proofs jsFileProofs, mapLookupVars map[string]bool) map[string]bool {
 	cond = stripOuterBalancedParens(strings.TrimSpace(cond))
 	if cond == "" {
 		return nil
 	}
-	// Disjunction (||): if any branch throws when true, falling through proves all branches false.
 	if orParts := splitTopLevelLogic(cond, "||"); len(orParts) > 1 {
 		out := make(map[string]bool)
 		for _, p := range orParts {
-			for k := range provenVarsFromNegativeGuard(p, proofs) {
+			for k := range provenVarsFromNegativeGuardWithMaps(p, proofs, mapLookupVars) {
 				out[k] = true
 			}
 		}
 		return out
 	}
-	// Conjunction (&&): e.g. x !== "anon" && x !== "authenticated"
 	if andParts := splitTopLevelLogic(cond, "&&"); len(andParts) > 1 {
 		target := ""
 		allEqSafe := true
@@ -947,6 +1957,12 @@ func provenVarsFromNegativeGuard(cond string, proofs jsFileProofs) map[string]bo
 	if m := jsLitArrInclNegRe.FindStringSubmatch(cond); len(m) == 3 && isSafeLiteralArray(m[1]) {
 		return map[string]bool{m[2]: true}
 	}
+	if m := jsNotIntRe.FindStringSubmatch(cond); len(m) == 2 {
+		return map[string]bool{m[1]: true}
+	}
+	if m := jsNegIdentRe.FindStringSubmatch(cond); len(m) == 2 && mapLookupVars[m[1]] {
+		return map[string]bool{m[1]: true}
+	}
 	if m := jsNotEqLitRe.FindStringSubmatch(cond); len(m) == 3 {
 		if val, ok := unquoteJSString(m[2]); ok && isSafeSQLLiteral(val) {
 			return map[string]bool{m[1]: true}
@@ -955,7 +1971,7 @@ func provenVarsFromNegativeGuard(cond string, proofs jsFileProofs) map[string]bo
 	return nil
 }
 
-func provenVarsFromPositiveGuard(cond string, proofs jsFileProofs) map[string]bool {
+func provenVarsFromPositiveGuardWithMaps(cond string, proofs jsFileProofs, mapLookupVars map[string]bool) map[string]bool {
 	cond = stripOuterBalancedParens(strings.TrimSpace(cond))
 	if cond == "" {
 		return nil
@@ -963,7 +1979,7 @@ func provenVarsFromPositiveGuard(cond string, proofs jsFileProofs) map[string]bo
 	if andParts := splitTopLevelLogic(cond, "&&"); len(andParts) > 1 {
 		out := make(map[string]bool)
 		for _, p := range andParts {
-			for k := range provenVarsFromPositiveGuard(p, proofs) {
+			for k := range provenVarsFromPositiveGuardWithMaps(p, proofs, mapLookupVars) {
 				out[k] = true
 			}
 		}
@@ -1013,6 +2029,12 @@ func provenVarsFromPositiveGuard(cond string, proofs jsFileProofs) map[string]bo
 	if m := jsLitArrInclPosRe.FindStringSubmatch(cond); len(m) == 3 && isSafeLiteralArray(m[1]) {
 		return map[string]bool{m[2]: true}
 	}
+	if m := jsPosIntRe.FindStringSubmatch(cond); len(m) == 2 {
+		return map[string]bool{m[1]: true}
+	}
+	if m := jsPosIdentRe.FindStringSubmatch(cond); len(m) == 2 && mapLookupVars[m[1]] {
+		return map[string]bool{m[1]: true}
+	}
 	if m := jsEqLitRe.FindStringSubmatch(cond); len(m) == 3 {
 		if val, ok := unquoteJSString(m[2]); ok && isSafeSQLLiteral(val) {
 			return map[string]bool{m[1]: true}
@@ -1057,244 +2079,378 @@ func splitTopLevelLogic(s, op string) []string {
 	return parts
 }
 
-func extractEarlyExitIfConds(body string) []string {
-	var conds []string
-	lines := strings.Split(body, "\n")
-	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if !strings.HasPrefix(trimmed, "if") {
-			continue
-		}
-		cond, after, ok := extractJSIfCond(trimmed)
-		if !ok {
-			continue
-		}
-		afterTrim := strings.TrimSpace(after)
-		if jsExitStmtRe.MatchString(afterTrim) {
-			conds = append(conds, cond)
-			continue
-		}
-		if strings.HasPrefix(afterTrim, "{") {
-			inner := strings.TrimSpace(afterTrim[1:])
-			if closeIdx := strings.IndexByte(inner, '}'); closeIdx >= 0 {
-				if jsExitStmtRe.MatchString(strings.TrimSpace(inner[:closeIdx])) {
-					conds = append(conds, cond)
-				}
-				continue
-			}
-			for k := i + 1; k < len(lines) && k <= i+4; k++ {
-				t := strings.TrimSpace(lines[k])
-				if t == "" || strings.HasPrefix(t, "//") {
-					continue
-				}
-				if jsExitStmtRe.MatchString(t) {
-					conds = append(conds, cond)
-				}
-				break
-			}
-		} else if afterTrim == "" && i+1 < len(lines) {
-			if jsExitStmtRe.MatchString(strings.TrimSpace(lines[i+1])) {
-				conds = append(conds, cond)
-			}
-		}
+// blockUnconditionallyExits reports whether the block body (openBrace+1..closeBrace)
+// unconditionally exits via throw/return/process.exit/Deno.exit at block top level
+// (allowing logging/setup statements beforehand, but rejecting conditional exits
+// whether braced or braceless).
+func blockUnconditionallyExits(masked string, openBrace, closeBrace int) bool {
+	if openBrace < 0 || closeBrace <= openBrace {
+		return false
 	}
-	return conds
-}
-
-func extractJSIfCond(s string) (cond, after string, ok bool) {
-	re := regexp.MustCompile(`^\s*if\s*\(`)
-	loc := re.FindStringIndex(s)
-	if loc == nil {
-		return "", "", false
-	}
-	parenStart := loc[1] - 1
 	depth := 0
-	for i := parenStart; i < len(s); i++ {
-		ch := s[i]
-		if ch == '\'' || ch == '"' {
-			end := skipJSString(s, i)
-			if end <= i {
-				return "", "", false
-			}
-			i = end - 1
-			continue
+	i := openBrace + 1
+	for i < closeBrace {
+		i = skipWS(masked, i)
+		if i >= closeBrace {
+			break
 		}
-		if ch == '(' {
-			depth++
-		} else if ch == ')' {
-			depth--
-			if depth == 0 {
-				return s[parenStart+1 : i], s[i+1:], true
+		if depth == 0 {
+			if jsExitStmtRe.MatchString(masked[i:closeBrace]) {
+				return true
 			}
-		}
-	}
-	return "", "", false
-}
-
-func collectScopeProofs(source string, scopeStart, matchStart, _ int, proofs jsFileProofs, provenVars map[string]int) {
-	region := source[scopeStart:matchStart]
-	lines := strings.Split(region, "\n")
-
-	// Track enclosing braces: positive `if (...) {` and `for (const x of [...]) {`
-	// that are STILL open at matchStart prove their variables.
-	type braceEntry struct {
-		isEnclosingIf bool
-		ifCond        string
-		forVar        string
-	}
-	var stack []braceEntry
-
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "//") {
-			continue
-		}
-		atTopScope := len(stack) == 0
-
-		// Check reassignment of previously proven vars (at any depth before matchStart)
-		for _, loc := range jsSQLAssignRe.FindAllStringSubmatchIndex(trimmed, -1) {
-			name := trimmed[loc[2]:loc[3]]
-			matchEnd := loc[1]
-			// Exclude ==, ===, => (only bare '=' or compound assignment)
-			if trimmed[matchEnd-1] == '=' && matchEnd < len(trimmed) && (trimmed[matchEnd] == '=' || trimmed[matchEnd] == '>') {
-				continue
-			}
-			// Exclude !=, !==, <=, >=
-			if trimmed[matchEnd-1] == '=' {
-				prev := matchEnd - 2
-				if prev >= 0 && (trimmed[prev] == '!' || trimmed[prev] == '<' || trimmed[prev] == '>') {
-					continue
+			// Skip braceless `if (...) <stmt>;`, `while (...) <stmt>;`, `for (...) <stmt>;`
+			// so a conditional `if (strict) throw new Error();` is never treated as unconditional.
+			if isControlKeywordAt(masked, i, closeBrace) {
+				kwEnd := i
+				for kwEnd < closeBrace && isJSIdentChar(masked[kwEnd]) {
+					kwEnd++
 				}
-			}
-			// Do not invalidate on `const x = ...` declarations
-			if strings.HasPrefix(trimmed, "const ") && strings.Contains(trimmed, "const "+name) {
-				continue
-			}
-			delete(provenVars, name)
-			// Also invalidate any dotted path rooted at name (e.g. cfg -> cfg.schema)
-			for k := range provenVars {
-				if strings.HasPrefix(k, name+".") {
-					delete(provenVars, k)
-				}
-			}
-		}
-
-		// Local `const x = "literal"` or ternary of safe literals
-		if atTopScope {
-			if m := jsLocalConstLitRe.FindStringSubmatch(trimmed); len(m) == 3 {
-				if isSafeSQLDynamicExpr(m[2], proofs, provenVars) {
-					provenVars[m[1]] = i
-				}
-			}
-		}
-
-		// Assert calls
-		if atTopScope {
-			if m := jsAssertMatchRe.FindStringSubmatch(trimmed); len(m) == 5 {
-				if (m[2] != "" && isStrictSafeSQLRegex(m[2], m[3])) || (m[4] != "" && proofs.safeRegexes[m[4]]) {
-					provenVars[m[1]] = i
-				}
-			} else if m := jsAssertCallRe.FindStringSubmatch(trimmed); len(m) == 2 {
-				for k := range provenVarsFromPositiveGuard(m[1], proofs) {
-					provenVars[k] = i
-				}
-			} else if m := jsValidatorCallRe.FindStringSubmatch(trimmed); len(m) == 3 && proofs.assertValidators[m[1]] {
-				provenVars[m[2]] = i
-			}
-		}
-
-		// Early-exit guards at enclosing scope depth
-		if atTopScope && strings.HasPrefix(trimmed, "if") {
-			if cond, after, ok := extractJSIfCond(trimmed); ok {
-				afterTrim := strings.TrimSpace(after)
-				isExit := jsExitStmtRe.MatchString(afterTrim)
-				if !isExit && strings.HasPrefix(afterTrim, "{") {
-					inner := strings.TrimSpace(afterTrim[1:])
-					if closeIdx := strings.IndexByte(inner, '}'); closeIdx >= 0 {
-						isExit = jsExitStmtRe.MatchString(strings.TrimSpace(inner[:closeIdx]))
-					} else {
-						for k := i + 1; k < len(lines) && k <= i+4; k++ {
-							t := strings.TrimSpace(lines[k])
-							if t == "" || strings.HasPrefix(t, "//") {
+				afterKW := skipWS(masked, kwEnd)
+				if afterKW < closeBrace && masked[afterKW] == '(' {
+					pEnd := findMatchingParenJS(masked, afterKW)
+					if pEnd > afterKW && pEnd < closeBrace {
+						afterCond := skipWS(masked, pEnd+1)
+						if afterCond < closeBrace && masked[afterCond] == '{' {
+							cb := findMatchingBraceJS(masked, afterCond)
+							if cb > afterCond && cb <= closeBrace {
+								i = cb + 1
 								continue
 							}
-							isExit = jsExitStmtRe.MatchString(t)
-							break
+							return false
+						}
+						// Braceless conditional statement: skip to its terminating ';'
+						semi := findStmtEndJS(masked, afterCond, closeBrace)
+						i = semi + 1
+						continue
+					}
+				}
+			}
+		}
+		ch := masked[i]
+		if ch == '{' {
+			depth++
+			i++
+			continue
+		}
+		if ch == '}' {
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		i++
+	}
+	return false
+}
+
+func isControlKeywordAt(s string, pos, limit int) bool {
+	if pos > 0 && isJSIdentChar(s[pos-1]) {
+		return false
+	}
+	end := pos
+	for end < limit && isJSIdentChar(s[end]) {
+		end++
+	}
+	switch s[pos:end] {
+	case "if", "for", "while", "switch":
+		return true
+	}
+	return false
+}
+
+func findStmtEndJS(masked string, from, limit int) int {
+	paren, brace, bracket := 0, 0, 0
+	for i := from; i < limit; i++ {
+		switch masked[i] {
+		case '(':
+			paren++
+		case ')':
+			if paren > 0 {
+				paren--
+			}
+		case '{':
+			brace++
+		case '}':
+			if brace > 0 {
+				brace--
+			} else {
+				return i
+			}
+		case '[':
+			bracket++
+		case ']':
+			if bracket > 0 {
+				bracket--
+			}
+		case ';':
+			if paren == 0 && brace == 0 && bracket == 0 {
+				return i
+			}
+		}
+	}
+	return limit
+}
+
+// parseEarlyExitIfAt checks whether masked[pos:] starts an `if (...)` whose
+// consequent unconditionally exits. Returns (cond, afterOffset, true) if so.
+func parseEarlyExitIfAt(source, masked string, pos int) (cond string, afterOffset int, isExit bool) {
+	pos = skipWS(masked, pos)
+	if pos+2 >= len(masked) || masked[pos:pos+2] != "if" {
+		return "", pos, false
+	}
+	if pos+2 < len(masked) && isJSIdentChar(masked[pos+2]) {
+		return "", pos, false
+	}
+	if pos > 0 && isJSIdentChar(masked[pos-1]) {
+		return "", pos, false
+	}
+	pStart := skipWS(masked, pos+2)
+	if pStart >= len(masked) || masked[pStart] != '(' {
+		return "", pos, false
+	}
+	pEnd := findMatchingParenJS(masked, pStart)
+	if pEnd < 0 {
+		return "", pos, false
+	}
+	cond = strings.TrimSpace(source[pStart+1 : pEnd])
+	after := skipWS(masked, pEnd+1)
+	if after >= len(masked) {
+		return "", pos, false
+	}
+	if masked[after] == '{' {
+		closeBrace := findMatchingBraceJS(masked, after)
+		if closeBrace < 0 {
+			return "", pos, false
+		}
+		if blockUnconditionallyExits(masked, after, closeBrace) {
+			return cond, closeBrace + 1, true
+		}
+		return "", pos, false
+	}
+	if jsExitStmtRe.MatchString(masked[after:]) {
+		return cond, after, true
+	}
+	return "", pos, false
+}
+
+func copyBoolMap(m map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k, v := range m {
+		if v {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// collectBlockScopedProofs walks source[scopeStart:endOffset] using a
+// per-frame brace stack so early-exit guards inside open blocks (like `try {`
+// or `if (reset) {`) apply to the rest of that block, while guards inside
+// closed blocks are discarded on `}` and never leak out.
+func collectBlockScopedProofs(source, masked string, scopeStart, endOffset int, proofs jsFileProofs, initialVars map[string]bool) map[string]bool {
+	type scopeFrame struct {
+		proven        map[string]bool
+		mapLookupVars map[string]bool
+		enclosingIf   string
+		forVar        string
+	}
+	stack := []scopeFrame{{
+		proven:        copyBoolMap(initialVars),
+		mapLookupVars: make(map[string]bool),
+	}}
+
+	allProven := func() map[string]bool {
+		out := make(map[string]bool)
+		for _, f := range stack {
+			for k, v := range f.proven {
+				if v {
+					out[k] = true
+				}
+			}
+		}
+		return out
+	}
+	allMapLookups := func() map[string]bool {
+		out := make(map[string]bool)
+		for _, f := range stack {
+			for k, v := range f.mapLookupVars {
+				if v {
+					out[k] = true
+				}
+			}
+		}
+		return out
+	}
+	invalidate := func(name string) {
+		for _, f := range stack {
+			delete(f.proven, name)
+			delete(f.mapLookupVars, name)
+			for k := range f.proven {
+				if strings.HasPrefix(k, name+".") {
+					delete(f.proven, k)
+				}
+			}
+		}
+	}
+
+	i := scopeStart
+	var pendingIfCond string
+	var pendingForVar string
+
+	for i < endOffset {
+		// Check statements starting at i (after whitespace)
+		wsEnd := skipWS(masked, i)
+		if wsEnd >= endOffset {
+			break
+		}
+		if wsEnd > i {
+			i = wsEnd
+		}
+
+		// Reassignment invalidation runs strictly on masked code (strings/templates/comments blanked)
+		if mEnd := lineEndOffset(masked, i, endOffset); mEnd > i {
+			// Check if this is an `if (...)` header (handles multi-line conditions)
+			if i+2 < endOffset && masked[i:i+2] == "if" && (i == scopeStart || !isJSIdentChar(masked[i-1])) && !isJSIdentChar(masked[i+2]) {
+				pStart := skipWS(masked, i+2)
+				if pStart < endOffset && masked[pStart] == '(' {
+					pEnd := findMatchingParenJS(masked, pStart)
+					if pEnd > pStart && pEnd < endOffset {
+						cond := strings.TrimSpace(source[pStart+1 : pEnd])
+						if _, _, isExit := parseEarlyExitIfAt(source, masked, i); isExit {
+							for k := range provenVarsFromNegativeGuardWithMaps(cond, proofs, allMapLookups()) {
+								stack[len(stack)-1].proven[k] = true
+							}
+						} else {
+							after := skipWS(masked, pEnd+1)
+							if after < endOffset && masked[after] == '{' {
+								pendingIfCond = cond
+							}
+						}
+						i = pEnd + 1
+						continue
+					}
+				}
+			}
+
+			// Check for-of static array/Set loop header
+			if strings.HasPrefix(masked[i:mEnd], "for") {
+				if fm := jsForOfLitRe.FindStringSubmatchIndex(source[i:mEnd]); len(fm) == 6 && fm[0] == 0 {
+					varName := source[i+fm[2] : i+fm[3]]
+					src := strings.TrimSpace(source[i+fm[4] : i+fm[5]])
+					if (strings.HasPrefix(src, "[") && isSafeLiteralArray(src)) || proofs.safeArrays[src] || proofs.safeSets[src] {
+						pendingForVar = varName
+					}
+				}
+			}
+
+			// Single-line statement analysis for const decls, asserts, validator calls, reassignments
+			rawLine := strings.TrimSpace(source[i:mEnd])
+			maskedLine := strings.TrimSpace(masked[i:mEnd])
+
+			if maskedLine != "" {
+				// Reassignments on masked code only
+				for _, loc := range jsSQLAssignRe.FindAllStringSubmatchIndex(maskedLine, -1) {
+					name := maskedLine[loc[2]:loc[3]]
+					matchEnd := loc[1]
+					if maskedLine[matchEnd-1] == '=' && matchEnd < len(maskedLine) && (maskedLine[matchEnd] == '=' || maskedLine[matchEnd] == '>') {
+						continue
+					}
+					if maskedLine[matchEnd-1] == '=' {
+						prev := matchEnd - 2
+						if prev >= 0 && (maskedLine[prev] == '!' || maskedLine[prev] == '<' || maskedLine[prev] == '>') {
+							continue
 						}
 					}
-				} else if !isExit && afterTrim == "" && i+1 < len(lines) {
-					isExit = jsExitStmtRe.MatchString(strings.TrimSpace(lines[i+1]))
+					if strings.HasPrefix(maskedLine, "const ") && strings.Contains(maskedLine, "const "+name) {
+						continue
+					}
+					invalidate(name)
 				}
-				if isExit {
-					for k := range provenVarsFromNegativeGuard(cond, proofs) {
-						provenVars[k] = i
+
+				// Local `const x = ...`
+				if cm := jsLocalConstRe.FindStringSubmatch(rawLine); len(cm) == 3 {
+					cName := cm[1]
+					cRHS := strings.TrimSpace(cm[2])
+					if isSafeSQLDynamicExpr(cRHS, proofs, allProven()) || jsRandomUUIDRe.MatchString(cRHS) || jsPlaceholderRe.MatchString(cRHS) {
+						stack[len(stack)-1].proven[cName] = true
+					} else if mm := jsMapGetRe.FindStringSubmatch(cRHS); len(mm) == 2 && proofs.safeMaps[mm[1]] {
+						stack[len(stack)-1].mapLookupVars[cName] = true
+					}
+				}
+
+				// Assertions and validator calls
+				if am := jsAssertMatchRe.FindStringSubmatch(rawLine); len(am) == 5 {
+					if (am[2] != "" && isStrictSafeSQLRegex(am[2], am[3])) || (am[4] != "" && proofs.safeRegexes[am[4]]) {
+						stack[len(stack)-1].proven[am[1]] = true
+					}
+				} else if ac := jsAssertCallRe.FindStringSubmatch(rawLine); len(ac) == 2 {
+					for k := range provenVarsFromPositiveGuardWithMaps(ac[1], proofs, allMapLookups()) {
+						stack[len(stack)-1].proven[k] = true
+					}
+				} else if vc := jsCallExprRe.FindStringSubmatch(rawLine); len(vc) == 3 {
+					if pIdx, ok := proofs.assertValidators[vc[1]]; ok {
+						args := splitTopLevelComma(vc[2])
+						if pIdx < len(args) {
+							arg := strings.TrimSpace(args[pIdx])
+							if jsIdentOrDottedRe.MatchString(arg) {
+								stack[len(stack)-1].proven[arg] = true
+							}
+						}
 					}
 				}
 			}
-		}
 
-		// Track brace stack for enclosing if / for-of blocks
-		var pendingIfCond string
-		var pendingForVar string
-		if cond, after, ok := extractJSIfCond(trimmed); ok && strings.Contains(after, "{") {
-			pendingIfCond = cond
-		}
-		if m := jsForOfLitRe.FindStringSubmatch(trimmed); len(m) == 3 {
-			src := strings.TrimSpace(m[2])
-			if (strings.HasPrefix(src, "[") && isSafeLiteralArray(src)) || proofs.safeArrays[src] || proofs.safeSets[src] {
-				pendingForVar = m[1]
-			}
-		}
-
-		for j := 0; j < len(line); j++ {
-			ch := line[j]
-			if ch == '/' && j+1 < len(line) && line[j+1] == '/' {
-				break
-			}
-			if ch == '\'' || ch == '"' {
-				end := skipJSString(line, j)
-				if end <= j {
-					break
-				}
-				j = end - 1
-				continue
-			}
-			if ch == '{' {
-				entry := braceEntry{}
-				if pendingIfCond != "" {
-					entry.isEnclosingIf = true
-					entry.ifCond = pendingIfCond
-					pendingIfCond = ""
-				} else if pendingForVar != "" {
-					entry.forVar = pendingForVar
-					pendingForVar = ""
-				}
-				stack = append(stack, entry)
-			} else if ch == '}' {
-				if len(stack) > 0 {
-					stack = stack[:len(stack)-1]
+			// Update brace stack across masked[i:mEnd]
+			for k := i; k < mEnd; k++ {
+				if masked[k] == '{' {
+					frame := scopeFrame{
+						proven:        make(map[string]bool),
+						mapLookupVars: make(map[string]bool),
+					}
+					if pendingIfCond != "" {
+						frame.enclosingIf = pendingIfCond
+						for pk := range provenVarsFromPositiveGuardWithMaps(pendingIfCond, proofs, allMapLookups()) {
+							frame.proven[pk] = true
+						}
+						pendingIfCond = ""
+					}
+					if pendingForVar != "" {
+						frame.forVar = pendingForVar
+						frame.proven[pendingForVar] = true
+						pendingForVar = ""
+					}
+					stack = append(stack, frame)
+				} else if masked[k] == '}' {
+					if len(stack) > 1 {
+						stack = stack[:len(stack)-1]
+					}
 				}
 			}
+			i = mEnd
+			if i < endOffset && masked[i] == '\n' {
+				i++
+			}
+			continue
 		}
+		i++
 	}
 
-	// Any `if (...) {` or `for (const x of [...]) {` still open at matchStart protects its vars.
-	for _, entry := range stack {
-		if entry.isEnclosingIf {
-			for k := range provenVarsFromPositiveGuard(entry.ifCond, proofs) {
-				provenVars[k] = -1
-			}
-		}
-		if entry.forVar != "" {
-			provenVars[entry.forVar] = -1
+	return allProven()
+}
+
+func lineEndOffset(s string, from, limit int) int {
+	for i := from; i < limit; i++ {
+		if s[i] == '\n' {
+			return i
 		}
 	}
+	return limit
 }
 
 var jsIdentOrDottedRe = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$.]*$`)
 
-func isSafeSQLDynamicExpr(expr string, proofs jsFileProofs, provenVars map[string]int) bool {
+func isSafeSQLDynamicExpr(expr string, proofs jsFileProofs, provenVars map[string]bool) bool {
 	expr = stripOuterBalancedParens(strings.TrimSpace(expr))
 	if expr == "" {
 		return false
@@ -1302,22 +2458,25 @@ func isSafeSQLDynamicExpr(expr string, proofs jsFileProofs, provenVars map[strin
 	if val, ok := unquoteJSString(expr); ok && isSafeSQLLiteral(val) {
 		return true
 	}
+	if jsRandomUUIDRe.MatchString(expr) {
+		return true
+	}
 	// Ternary expression: both branches must be safe
 	if q := findTopLevelQuestionJS(expr); q >= 0 {
 		rest := expr[q+1:]
 		if colon := findTopLevelColonJS(rest); colon >= 0 {
-			return isSafeSQLDynamicExpr(expr[:q+1][:0]+rest[:colon], proofs, provenVars) &&
+			return isSafeSQLDynamicExpr(rest[:colon], proofs, provenVars) &&
 				isSafeSQLDynamicExpr(rest[colon+1:], proofs, provenVars)
 		}
 		return false
 	}
-	// Call to proven returning validator helper
-	if m := jsValidatorCallRe.FindStringSubmatch(expr); len(m) == 3 && proofs.returningValidators[m[1]] {
+	// Call to proven returning validator helper (supports multi-arg helpers)
+	if m := jsCallExprRe.FindStringSubmatch(expr); len(m) == 3 && proofs.returningValidators[m[1]] {
 		return true
 	}
 	// Bare or dotted identifier proven in scope
 	if jsIdentOrDottedRe.MatchString(expr) {
-		if _, ok := provenVars[expr]; ok {
+		if provenVars[expr] {
 			return true
 		}
 	}
