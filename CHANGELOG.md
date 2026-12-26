@@ -36,6 +36,16 @@
   - Local Review Dashboard (`m3tal-review dashboard`): offline HTTP dashboard server visualizing grade trends, score distributions, and recent review runs.
 - `auditCacheSchema` bumped to 25.
 
+### Fixed
+- **Riverpod 3.x provider-factory recognition (`watch-outside-build`)**:
+  - **Root cause**: `WatchOutsideBuildRule` matched `@riverpod` functional provider declarations (e.g. `AppointmentService appointmentService(Ref ref)`) and generated Riverpod 3.x `create(Ref ref)` methods with `methodDeclRe` and flagged every `ref.watch(...)` outside a method named `build`.
+  - **Before**: `ref.watch(...)` inside `@riverpod` / `@Riverpod(...)` top-level provider factories (including family providers) and generated `$FunctionalProvider` `create(Ref ref)` methods triggered false-positive `HIGH` `watch-outside-build` findings.
+  - **After**: `ref.watch(...)` (not `context.watch(...)`, and not inside event callbacks) is allowed inside:
+    - Top-level functions annotated with `@riverpod` or `@Riverpod(...)` (including multi-line annotations, stacked annotations/doc comments, family parameters, and expression `=>` bodies) whose parameter list contains a Riverpod `Ref` parameter.
+    - `create(...)` methods with a Riverpod `Ref` parameter directly inside a class extending Riverpod 3.x `$FunctionalProvider`.
+  - **Unchanged negative cases**: `ref.watch(...)` inside ordinary class methods, unrelated methods named `create`, unannotated top-level functions taking `Ref`, non-`build` methods of `@riverpod` notifier classes, non-`create` methods of `$FunctionalProvider` classes, event callbacks (`onPressed`, `onTap`, etc.), and `context.watch(...)` inside provider factories all remain flagged.
+  - **Known limitation**: Line-based heuristic tracking (no Go-native Dart AST parser); non-`onXxx:` anonymous callbacks passed inside a provider factory are not separately distinguished from synchronous `Builder`-style callbacks.
+
 ## [1.1.0] - 2026-11-20
 
 ### Added
