@@ -79,11 +79,12 @@ func patternRules(repositoryRoot string) []rulekit.Rule {
 			},
 		},
 		&rulekit.PatternRule{
-			Runtime:     rt,
-			RuleName:    "container-privilege",
-			Severity:    "high",
-			AnyLanguage: true,
-			Remediation: "Avoid privileged containers and host namespace/socket access.",
+			Runtime:        rt,
+			RuleName:       "container-privilege",
+			Severity:       "high",
+			AnyLanguage:    true,
+			ExcludePattern: regexp.MustCompile(`(?i)\.(?:md|markdown|mdx|rst|txt|adoc|asciidoc)$`),
+			Remediation:    "Avoid privileged containers and host namespace/socket access.",
 			Patterns: []rulekit.LangPattern{
 				{Language: language.LanguageUnknown, Pattern: regexp.MustCompile(`privileged:\s*true|--privileged\b|docker\.sock|hostPID:\s*true|hostNetwork:\s*true|cap_add:[^\n]*ALL|allowPrivilegeEscalation:\s*true|runAsUser:\s*0\b|readOnlyRootFilesystem:\s*false|hostPath:|serviceAccountName:\s*default\b`), Message: "Privileged container or host access configuration"},
 			},

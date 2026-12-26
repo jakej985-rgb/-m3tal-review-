@@ -131,3 +131,145 @@ permissions: write-all
 		}
 	})
 }
+
+func containerPrivilegeRule(t *testing.T) rulekit.Rule {
+	t.Helper()
+	for _, rule := range ExtendedRules("") {
+		if rule.Name() == "container-privilege" {
+			return rule
+		}
+	}
+	t.Fatal("container-privilege rule is not registered")
+	return nil
+}
+
+func TestContainerPrivilegeRule(t *testing.T) {
+	rule := containerPrivilegeRule(t)
+
+	docCases := []struct {
+		name    string
+		file    string
+		content string
+	}{
+		{
+			name:    "THREAT_MODEL.md protected asset",
+			file:    "THREAT_MODEL.md",
+			content: "- `/var/run/docker.sock`: protected asset (equivalent to root on the host if exposed directly).\n",
+		},
+		{
+			name:    "TECH_DECISIONS.md sandbox denial test",
+			file:    "TECH_DECISIONS.md",
+			content: "bwrap sandbox tests verify host `/var/run/docker.sock` denial.\n",
+		},
+		{
+			name:    "README.md never expose",
+			file:    "README.md",
+			content: "Security: never exposing `/var/run/docker.sock` inside user shells.\n",
+		},
+		{
+			name:    "agent.md prohibition",
+			file:    "agent.md",
+			content: "Never mount or expose `/var/run/docker.sock` inside any terminal session.\n",
+		},
+		{
+			name:    "uppercase docs markdown",
+			file:    "docs/SECURITY.MD",
+			content: "Do not set `privileged: true` or `hostPID: true` or mount `/var/run/docker.sock`.\n",
+		},
+		{
+			name:    "plain text documentation",
+			file:    "notes.txt",
+			content: "Avoid privileged: true and /var/run/docker.sock.\n",
+		},
+		{
+			name:    "rst documentation",
+			file:    "design.rst",
+			content: "Never expose /var/run/docker.sock or hostPID: true.\n",
+		},
+		{
+			name:    "adoc documentation",
+			file:    "guide.adoc",
+			content: "Never use privileged: true or /var/run/docker.sock.\n",
+		},
+	}
+
+	for _, tc := range docCases {
+		t.Run("ignores/"+tc.name, func(t *testing.T) {
+			diff := rulekit.UnifiedDiff(tc.file, tc.content)
+			if findings := rule.Check(diff); len(findings) != 0 {
+				t.Fatalf("findings = %+v; want none for %s", findings, tc.file)
+			}
+		})
+	}
+
+	flagCases := []struct {
+		name    string
+		file    string
+		content string
+	}{
+		{
+			name: "docker-compose docker.sock mount",
+			file: "docker-compose.yml",
+			content: `services:
+  app:
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+`,
+		},
+		{
+			name: "yaml under docs directory still scanned",
+			file: "docs/docker-compose.yml",
+			content: `services:
+  app:
+    privileged: true
+`,
+		},
+		{
+			name: "kubernetes hostNetwork and runAsUser",
+			file: "k8s/pod.yaml",
+			content: `apiVersion: v1
+kind: Pod
+spec:
+  hostNetwork: true
+  securityContext:
+    runAsUser: 0
+`,
+		},
+		{
+			name: "workflow docker run privileged",
+			file: ".github/workflows/ci.yml",
+			content: `name: CI
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: docker run --privileged alpine
+`,
+		},
+		{
+			name: "shell script docker.sock mount",
+			file: "scripts/dev.sh",
+			content: `#!/bin/sh
+docker run -v /var/run/docker.sock:/var/run/docker.sock alpine
+`,
+		},
+	}
+
+	for _, tc := range flagCases {
+		t.Run("flags/"+tc.name, func(t *testing.T) {
+			diff := rulekit.UnifiedDiff(tc.file, tc.content)
+			findings := rule.Check(diff)
+			if len(findings) == 0 {
+				t.Fatalf("expected container-privilege finding for %s, got none", tc.file)
+			}
+			for _, f := range findings {
+				if f.Rule != "container-privilege" {
+					t.Errorf("Rule = %q, want container-privilege", f.Rule)
+				}
+				if f.Severity != "high" {
+					t.Errorf("Severity = %q, want high", f.Severity)
+				}
+			}
+		})
+	}
+}
