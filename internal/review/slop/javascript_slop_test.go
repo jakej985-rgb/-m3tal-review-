@@ -153,3 +153,20 @@ export function Box<T extends { label: string }>({ item }: { item: T }) {
 		t.Fatalf("expected stray '}' in JSX text to still produce code-slop-analysis-error, got: %+v", strayFindings)
 	}
 }
+
+func TestJavaScriptSlop_SkipsShebangLine(t *testing.T) {
+	src := `#!/usr/bin/env node
+import fs from "node:fs";
+const re = /foo/i;
+export function read(p) {
+  return re.test(fs.readFileSync(p, "utf8"));
+}
+`
+	repo := stageNonGoSlopSource(t, "preflight.mjs", src)
+	findings := (review.SlopRule{RepositoryRoot: repo}).Check(fullSourceDiff("preflight.mjs", src))
+	for _, f := range findings {
+		if f.Rule == "code-slop-analysis-error" {
+			t.Fatalf("shebang .mjs file produced code-slop-analysis-error: %+v", f)
+		}
+	}
+}

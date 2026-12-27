@@ -2187,7 +2187,7 @@ var (
 	jsNotEqLitRe      = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$.]*)\s*!==?\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')$`)
 	jsEqLitRe         = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$.]*)\s*===?\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')$`)
 	jsExitStmtRe      = regexp.MustCompile(`^\s*(?:throw\b|return\b|process\.exit\s*\(|Deno\.exit\s*\()`)
-	jsForOfLitRe      = regexp.MustCompile(`\bfor\s*\(\s*(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+of\s+(\[[^\]]*\]|[A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+const)?\s*\)\s*\{`)
+	jsForOfLitRe      = regexp.MustCompile(`\bfor\s*\(\s*(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+of\s+(\[[\s\S]*?\]|[A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+const)?\s*\)\s*\{`)
 	jsAssertCallRe    = regexp.MustCompile(`\bassert\s*\((.+)\)\s*;?\s*$`)
 	jsAssertMatchRe   = regexp.MustCompile(`\bassertMatch\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*,\s*(?:/((?:\\.|[^/\\\n])+)/([a-z]*)|([A-Za-z_$][A-Za-z0-9_$]*))`)
 	jsCallExprRe      = regexp.MustCompile(`^([A-Za-z_$][A-Za-z0-9_$]*)\s*\((.*)\)\s*;?$`)
@@ -2640,14 +2640,10 @@ func collectBlockScopedProofs(source, masked string, scopeStart, endOffset int, 
 				}
 			}
 
-			// Check for-of static array/Set loop header
+			// Check for-of static array/Set loop header (supports multi-line arrays and tuple destructuring)
 			if strings.HasPrefix(masked[i:mEnd], "for") {
-				if fm := jsForOfLitRe.FindStringSubmatchIndex(source[i:mEnd]); len(fm) == 6 && fm[0] == 0 {
-					varName := source[i+fm[2] : i+fm[3]]
-					src := strings.TrimSpace(source[i+fm[4] : i+fm[5]])
-					if (strings.HasPrefix(src, "[") && isSafeLiteralArray(src)) || proofs.safeArrays[src] || proofs.safeSets[src] {
-						pendingForVar = varName
-					}
+				if varName, ok := parseSafeForOfLoopVar(source[i:endOffset], proofs); ok {
+					pendingForVar = varName
 				}
 			}
 
@@ -2747,6 +2743,128 @@ func collectBlockScopedProofs(source, masked string, scopeStart, endOffset int, 
 	}
 
 	return allProven()
+}
+
+// parseSafeForOfLoopVar extracts the loop variable name when s starts with a
+// `for (const|let x of ...)` over a proven-safe literal array/Set, or a
+// tuple-destructured `for (const|let [x, ...] of [[...], ...] as const)` whose
+// first element in every tuple is a safe SQL literal string.
+func parseSafeForOfLoopVar(s string, proofs jsFileProofs) (string, bool) {
+	if fm := jsForOfLitRe.FindStringSubmatchIndex(s); len(fm) == 6 && fm[0] == 0 {
+		varName := s[fm[2]:fm[3]]
+		src := strings.TrimSpace(stripJSCommentsOnly(s[fm[4]:fm[5]]))
+		if (strings.HasPrefix(src, "[") && isSafeLiteralArray(src)) || proofs.safeArrays[src] || proofs.safeSets[src] {
+			return varName, true
+		}
+		return "", false
+	}
+	// Handle tuple destructuring using balanced bracket matching (outer array may contain nested [...]).
+	if !strings.HasPrefix(s, "for") || (len(s) > 3 && isJSIdentChar(s[3])) {
+		return "", false
+	}
+	pStart := skipWS(s, 3)
+	if pStart >= len(s) || s[pStart] != '(' {
+		return "", false
+	}
+	masked := maskJSNonCode(s)
+	pEnd := findMatchingParenJS(masked, pStart)
+	if pEnd <= pStart {
+		return "", false
+	}
+	afterParen := skipWS(masked, pEnd+1)
+	if afterParen >= len(masked) || masked[afterParen] != '{' {
+		return "", false
+	}
+	header := strings.TrimSpace(s[pStart+1 : pEnd])
+	header = strings.TrimSpace(strings.TrimSuffix(header, "as const"))
+	var rest string
+	if strings.HasPrefix(header, "const") && len(header) > 5 && !isJSIdentChar(header[5]) {
+		rest = strings.TrimSpace(header[5:])
+	} else if strings.HasPrefix(header, "let") && len(header) > 3 && !isJSIdentChar(header[3]) {
+		rest = strings.TrimSpace(header[3:])
+	} else {
+		return "", false
+	}
+	if !strings.HasPrefix(rest, "[") {
+		return "", false
+	}
+	closeLHS := findMatchingBracketJS(maskJSNonCode(rest), 0)
+	if closeLHS <= 1 {
+		return "", false
+	}
+	lhsParts := splitTopLevelComma(rest[1:closeLHS])
+	if len(lhsParts) == 0 {
+		return "", false
+	}
+	firstVar := strings.TrimSpace(lhsParts[0])
+	if !jsIdentOrDottedRe.MatchString(firstVar) || strings.Contains(firstVar, ".") {
+		return "", false
+	}
+	afterLHS := strings.TrimSpace(rest[closeLHS+1:])
+	if !strings.HasPrefix(afterLHS, "of") || len(afterLHS) < 3 || isJSIdentChar(afterLHS[2]) {
+		return "", false
+	}
+	rhs := strings.TrimSpace(stripJSCommentsOnly(afterLHS[2:]))
+	if !strings.HasPrefix(rhs, "[") {
+		return "", false
+	}
+	closeRHS := findMatchingBracketJS(maskJSNonCode(rhs), 0)
+	if closeRHS != len(rhs)-1 {
+		return "", false
+	}
+	if isSafeTupleFirstElements(rhs[1 : len(rhs)-1]) {
+		return firstVar, true
+	}
+	return "", false
+}
+
+func findMatchingBracketJS(masked string, openIdx int) int {
+	if openIdx < 0 || openIdx >= len(masked) || masked[openIdx] != '[' {
+		return -1
+	}
+	depth := 0
+	for i := openIdx; i < len(masked); i++ {
+		if masked[i] == '[' {
+			depth++
+		} else if masked[i] == ']' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func isSafeTupleFirstElements(inner string) bool {
+	count := 0
+	i := 0
+	for i < len(inner) {
+		for i < len(inner) && (inner[i] == ' ' || inner[i] == '\t' || inner[i] == '\n' || inner[i] == '\r' || inner[i] == ',') {
+			i++
+		}
+		if i >= len(inner) {
+			break
+		}
+		if inner[i] != '[' {
+			return false
+		}
+		end := findMatchingBracketJS(maskJSNonCode(inner), i)
+		if end <= i {
+			return false
+		}
+		elems := splitTopLevelComma(inner[i+1 : end])
+		if len(elems) == 0 {
+			return false
+		}
+		val, ok := unquoteJSString(strings.TrimSpace(elems[0]))
+		if !ok || !isSafeSQLLiteral(val) {
+			return false
+		}
+		count++
+		i = end + 1
+	}
+	return count > 0
 }
 
 func lineEndOffset(s string, from, limit int) int {

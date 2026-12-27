@@ -88,6 +88,14 @@ func lexBraceSourceWithJSX(source string, allowJSX bool) []sourceToken {
 	frames := []jsxLexFrame{{mode: lexModeJS}}
 
 	for i := 0; i < len(source); {
+		// Skip POSIX shebang line (e.g. `#!/usr/bin/env node`) so `/usr/bin/env`
+		// is not lexed as an unterminated regex literal on line 1.
+		if i == 0 && strings.HasPrefix(source, "#!") {
+			for i < len(source) && source[i] != '\n' {
+				i++
+			}
+			continue
+		}
 		top := &frames[len(frames)-1]
 		c := source[i]
 

@@ -29,7 +29,9 @@ var (
 	tsDestructureRe   = regexp.MustCompile(`(?m)(?:const|let|var)\s*\{([^}]+)\}\s*=\s*([^\n;]{1,300})`)
 	tsGuardCallRe     = regexp.MustCompile(`\b(?:encodeURIComponent|parseInt|parseFloat|Number|DOMPurify\.sanitize|sanitize\w*|validate\w*|escape\w*)\s*\(`)
 	tsSQLSinkRe       = regexp.MustCompile(`\b(?:db|pool|client|prisma|knex|sequelize)\.(?:query|raw|\$queryRaw|\$executeRaw)\s*\(`)
-	tsShellSinkRe     = regexp.MustCompile(`(?:child_process\.)?\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork)\s*\(`)
+	// Match bare command-execution calls and child_process.* calls, excluding
+	// member calls like RegExp.prototype.exec(...) / /re/.exec(...).
+	tsShellSinkRe = regexp.MustCompile(`(?:^|[^\w$.])(?:child_process\.)?(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork)\s*\(`)
 )
 
 type polyglotFunc struct {

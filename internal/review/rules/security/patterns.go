@@ -493,6 +493,7 @@ func patternRules(repositoryRoot string) []rulekit.Rule {
 			RuleName:    "sensitive-data-logging",
 			Severity:    "medium",
 			Raw:         true,
+			SkipMatch:   isBenignSensitiveLogMatch,
 			Remediation: "Do not log credentials, tokens, or secrets; redact or omit sensitive fields.",
 			Patterns: []rulekit.LangPattern{
 				{Language: language.LanguageGo, Pattern: regexp.MustCompile(`\blog\.(?:Print\w*|Fatal\w*|Panic\w*)\s*\([^)]{0,160}?(?:token|secret|password|api_?key|credential|private_?key)`), Message: "Sensitive data written to logs"},

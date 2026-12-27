@@ -191,6 +191,20 @@ AppointmentService appointmentServiceV1(Ref ref) {
 }
 `,
 		},
+		{
+			name: "PR 182 doc comment before FutureProvider.autoDispose.family",
+			file: "app/lib/features/private_documents/data/private_documents_providers.dart",
+			src: `/// Auto-disposed, account-scoped list of private documents.
+/// Fails closed (returns empty list) unless the signed-in user is shop admin.
+final privateDocumentsListProvider = FutureProvider.autoDispose
+    .family<List<PrivateDocumentMetadata>, String?>((ref, clientId) async {
+      final auth = ref.watch(authServiceProvider).value;
+      return ref
+          .watch(privateDocumentsServiceProvider)
+          .listDocuments(clientId: clientId);
+    });
+`,
+		},
 	}
 
 	for _, tc := range cases {
@@ -346,5 +360,37 @@ void badHelper(Ref ref) {
 				}
 			}
 		})
+	}
+}
+
+func TestAsyncGapRule_KeepAliveRiverpodNotifier(t *testing.T) {
+	rule := AsyncGapRule{}
+
+	keepAlive := rulekit.UnifiedDiff("app/lib/features/auth/domain/auth_service.dart", `@Riverpod(keepAlive: true)
+class AuthService extends _$AuthService {
+  Future<void> _clearAccountScopedState() async {
+    try {
+      await ref.read(mediaCacheProvider).clearAll();
+    } catch (_) {}
+    try {
+      await ref.read(idMapperProvider).clear();
+    } catch (_) {}
+  }
+}
+`)
+	if got := rule.Check(keepAlive); len(got) != 0 {
+		t.Fatalf("expected 0 findings for ref.read in @Riverpod(keepAlive: true) class, got %+v", got)
+	}
+
+	autoDispose := rulekit.UnifiedDiff("app/lib/features/auth/domain/temp_service.dart", `@riverpod
+class TempService extends _$TempService {
+  Future<void> clear() async {
+    await ref.read(mediaCacheProvider).clearAll();
+    await ref.read(idMapperProvider).clear();
+  }
+}
+`)
+	if got := rule.Check(autoDispose); len(got) == 0 {
+		t.Fatal("expected unmounted-async-gap finding for auto-disposed @riverpod notifier")
 	}
 }

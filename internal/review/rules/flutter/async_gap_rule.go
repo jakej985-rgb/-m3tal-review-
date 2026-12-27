@@ -83,6 +83,8 @@ var (
 	topLevelDeclRe = regexp.MustCompile(
 		`^(?:final|const|var|class|enum)\s+[a-zA-Z0-9_<>]+\s*=?`,
 	)
+	riverpodKeepAliveAnnotationRe = regexp.MustCompile(`^\s*@Riverpod\s*\([^)]*\bkeepAlive\s*:\s*true\b[^)]*\)`)
+	dartAsyncGapClassDeclRe       = regexp.MustCompile(`^\s*(?:(?:abstract|base|final|interface|sealed|mixin)\s+)*class\s+[A-Za-z_]\w*\b`)
 )
 
 func (r AsyncGapRule) CheckContext(ctx context.Context, diff string) []rulekit.Finding {
@@ -509,9 +511,27 @@ func (r AsyncGapRule) checkBlock(block rulekit.SourceBlock, seen map[string]bool
 	methodBaseDepth := 0
 	currentBraceDepth := 0
 	var fileBraceStack []braceScopeEntry
+	pendingKeepAliveRiverpod := false
+	inKeepAliveRiverpodClass := false
+	keepAliveClassBaseDepth := -1
 
 	for i, line := range lines {
 		lineNum := block.FirstLine + i
+		trimmedLine := strings.TrimSpace(line)
+
+		if currentBraceDepth == 0 {
+			if riverpodKeepAliveAnnotationRe.MatchString(line) {
+				pendingKeepAliveRiverpod = true
+			} else if dartAsyncGapClassDeclRe.MatchString(line) {
+				if pendingKeepAliveRiverpod {
+					inKeepAliveRiverpodClass = true
+					keepAliveClassBaseDepth = currentBraceDepth
+					pendingKeepAliveRiverpod = false
+				}
+			} else if trimmedLine != "" && !strings.HasPrefix(trimmedLine, "//") && !strings.HasPrefix(trimmedLine, "@") && strings.Contains(trimmedLine, ";") {
+				pendingKeepAliveRiverpod = false
+			}
+		}
 
 		// Track method declarations and depth
 		if m := methodDeclRe.FindStringSubmatch(line); len(m) > 1 {
@@ -551,6 +571,10 @@ func (r AsyncGapRule) checkBlock(block rulekit.SourceBlock, seen map[string]bool
 					}
 					if currentMethod != "" && currentBraceDepth <= methodBaseDepth {
 						currentMethod = ""
+					}
+					if inKeepAliveRiverpodClass && currentBraceDepth <= keepAliveClassBaseDepth {
+						inKeepAliveRiverpodClass = false
+						keepAliveClassBaseDepth = -1
 					}
 				}
 			}
@@ -605,6 +629,11 @@ func (r AsyncGapRule) checkBlock(block rulekit.SourceBlock, seen map[string]bool
 		var guardStack []guardScope
 		var pendingSingleStmtRecs map[string]bool
 		cumulativeProvenReceivers := make(map[string]bool)
+		if inKeepAliveRiverpodClass {
+			// @Riverpod(keepAlive: true) providers stay alive for the container's
+			// lifetime (never auto-disposed) and do not have a Widget `mounted` getter.
+			cumulativeProvenReceivers["ref"] = true
+		}
 		scopeBraceDepth := 0
 
 		runningBraceDepth := currentBraceDepth

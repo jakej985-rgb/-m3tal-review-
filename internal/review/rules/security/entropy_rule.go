@@ -56,6 +56,11 @@ var (
 	// nonSecretKeyRe matches keys representing integrity checksums, commit hashes, or object identifiers.
 	nonSecretKeyRe = regexp.MustCompile(`(?i)["']?(?:commit|sha|sha256|sha1|sha512|md5|checksum|digest|etag|fingerprint|integrity|version|build|target|uuid)["']?\s*[:=]`)
 
+	// wranglerConfigFileRe and wranglerAccountIDLineRe exempt non-secret Cloudflare
+	// account_id routing identifiers inside Wrangler TOML configs (never secrets/tokens).
+	wranglerConfigFileRe    = regexp.MustCompile(`(?i)(?:^|/)wrangler(?:\.[^/]+)?\.toml$`)
+	wranglerAccountIDLineRe = regexp.MustCompile(`^\s*account_id\s*=\s*["'][0-9a-fA-F]{32}["']\s*(?:#.*)?$`)
+
 	// candidateStringPattern matches quoted strings or assignments in untrusted content.
 	candidateStringPattern = regexp.MustCompile(`"([^"\r\n\\]{16,512})"` +
 		`|'([^'\r\n\\]{16,512})'` +
@@ -309,6 +314,11 @@ func (r EntropyRule) CheckContext(ctx context.Context, diff string) []rulekit.Fi
 
 			// If line clearly indicates an integrity checksum, commit SHA, or object identifier without secret context, skip it
 			if nonSecretKeyRe.MatchString(lineText) && !hasSecretContext {
+				continue
+			}
+
+			// Cloudflare Wrangler account_id is a public, non-secret routing identifier.
+			if wranglerConfigFileRe.MatchString(filepath.ToSlash(block.File)) && wranglerAccountIDLineRe.MatchString(lineText) {
 				continue
 			}
 

@@ -317,6 +317,13 @@ func (r WatchOutsideBuildRule) checkBlock(block rulekit.SourceBlock, seen map[st
 			}
 		}
 
+		// Skip single-line comments (including `///` doc comments) so prose like
+		// `/// Fails closed (returns empty list)` is never parsed as a method header
+		// or `ref.watch` call.
+		if strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+
 		// Detect method / top-level function declarations.
 		matchedMethodOnLine := false
 		if m := methodDeclRe.FindStringSubmatchIndex(line); len(m) >= 4 {
