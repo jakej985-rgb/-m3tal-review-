@@ -1,0 +1,9 @@
+CREATE FUNCTION public.admin_fn()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+BEGIN
+  NULL;
+END;
+$$;

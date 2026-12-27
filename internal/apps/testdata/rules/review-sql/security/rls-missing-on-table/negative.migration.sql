@@ -1,0 +1,2 @@
+CREATE TABLE public.items (id uuid PRIMARY KEY);
+ALTER TABLE public.items ENABLE ROW LEVEL SECURITY;

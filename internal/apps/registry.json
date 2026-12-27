@@ -46,6 +46,11 @@
       "name": "review-dart",
       "extensions": [".dart"],
       "optional": true
+    },
+    {
+      "name": "review-sql",
+      "extensions": [".sql"],
+      "optional": true
     }
   ]
 }

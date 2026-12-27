@@ -1,0 +1,21 @@
+{
+  "name": "review-sql",
+  "version": "0.1.0",
+  "protocol": "review-app/1",
+  "extensions": [".sql"],
+  "inputs": ["content"],
+  "description": "Standalone PostgreSQL & Supabase SQL AST/semantic review app written in Go with bug, security, and slop submodules",
+  "rules": [
+    "sql/bug/unbounded-delete-update",
+    "sql/bug/destructive-ddl",
+    "sql/bug/invalid-policy-clause",
+    "sql/security/security-definer-no-search-path",
+    "sql/security/rls-missing-on-table",
+    "sql/security/rls-disabled",
+    "sql/security/rls-permissive-policy",
+    "sql/security/grant-all-public-or-anon",
+    "sql/security/plpgsql-dynamic-execute",
+    "sql/slop/select-star-in-view",
+    "sql/slop/duplicate-policy-or-index"
+  ]
+}

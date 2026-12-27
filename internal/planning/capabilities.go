@@ -314,6 +314,16 @@ func DefaultAnalyzers() []AnalyzerMetadata {
 			Description:  "Shell script safety and injection analysis",
 		},
 		{
+			ID:           "lang-sql",
+			Name:         "SQL language analysis",
+			Kind:         KindLanguage,
+			Languages:    []string{"sql"},
+			Capabilities: []string{"static", "ast", "semantic"},
+			Requires:     []string{"static"},
+			Scopes:       []string{ScopeFile},
+			Description:  "PostgreSQL and Supabase SQL AST/semantic analysis (RLS, grants, PL/pgSQL)",
+		},
+		{
 			ID:           "fw-flutter",
 			Name:         "Flutter analysis",
 			Kind:         KindFramework,

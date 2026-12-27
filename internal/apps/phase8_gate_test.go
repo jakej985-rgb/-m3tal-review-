@@ -25,6 +25,7 @@ func TestPhase8GateScript(t *testing.T) {
 		"./cmd/m3tal-review-ts",
 		"./cmd/m3tal-review-python",
 		"./cmd/m3tal-review-shell",
+		"./cmd/m3tal-review-sql",
 		"./cmd/m3tal-review-repo",
 		"./cmd/m3tal-review-rust",
 		"./cmd/m3tal-review-cpp",

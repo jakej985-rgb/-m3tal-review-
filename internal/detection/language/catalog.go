@@ -67,6 +67,10 @@ func capsAST() Capabilities {
 	return Capabilities{Detection: true, Basic: true, Static: true, AST: true}
 }
 
+func capsASTSemantic() Capabilities {
+	return Capabilities{Detection: true, Basic: true, Static: true, AST: true, Semantic: true}
+}
+
 func capsPython() Capabilities {
 	return Capabilities{Detection: true, Basic: true, Static: true, AST: true, Repair: true}
 }
@@ -176,7 +180,7 @@ func DefaultCatalog() []Definition {
 		{
 			ID: "sql", DisplayName: "SQL", Tier: 2,
 			Extensions:   []string{".sql"},
-			Capabilities: capsBasic(),
+			Capabilities: capsASTSemantic(),
 		},
 		{
 			ID: "yaml", DisplayName: "YAML", Tier: 2,

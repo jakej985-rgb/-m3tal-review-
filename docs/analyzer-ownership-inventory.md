@@ -196,6 +196,17 @@ go test ./internal/apps -run TestOwnershipTableMatchesDocs -update-ownership-doc
 | `shell/security/pipe-to-shell` | `review-shell` | security |
 | `shell/security/unquoted-rm-var` | `review-shell` | security |
 | `shell/slop/missing-strict-mode` | `review-shell` | slop |
+| `sql/bug/destructive-ddl` | `review-sql` | bug |
+| `sql/bug/invalid-policy-clause` | `review-sql` | bug |
+| `sql/bug/unbounded-delete-update` | `review-sql` | bug |
+| `sql/security/grant-all-public-or-anon` | `review-sql` | security |
+| `sql/security/plpgsql-dynamic-execute` | `review-sql` | security |
+| `sql/security/rls-disabled` | `review-sql` | security |
+| `sql/security/rls-missing-on-table` | `review-sql` | security |
+| `sql/security/rls-permissive-policy` | `review-sql` | security |
+| `sql/security/security-definer-no-search-path` | `review-sql` | security |
+| `sql/slop/duplicate-policy-or-index` | `review-sql` | slop |
+| `sql/slop/select-star-in-view` | `review-sql` | slop |
 | `ts/bug/empty-catch` | `review-ts` | bug |
 | `ts/bug/eslint-diagnostic` | `review-ts` | bug |
 | `ts/bug/missing-radix` | `review-ts` | bug |
@@ -205,11 +216,11 @@ go test ./internal/apps -run TestOwnershipTableMatchesDocs -update-ownership-doc
 | `ts/security/eval-call` | `review-ts` | security |
 | `ts/slop/explicit-any` | `review-ts` | slop |
 | `ts/slop/redundant-boolean` | `review-ts` | slop |
-| **Total** | **74 rules** | |
+| **Total** | **85 rules** | |
 <!-- END GENERATED RULE OWNERSHIP -->
 
 <!-- BEGIN GENERATED RULE COVERAGE -->
-9 apps; 74 declared app rules; 74 have a positive and a negative fixture.
+10 apps; 85 declared app rules; 85 have a positive and a negative fixture.
 149 built-in rules are registered; 6 retired; 17 core-only.
 
 | App | Declared | With fixtures |
@@ -222,8 +233,9 @@ go test ./internal/apps -run TestOwnershipTableMatchesDocs -update-ownership-doc
 | `review-repo` | 11 | 11 |
 | `review-rust` | 5 | 5 |
 | `review-shell` | 8 | 8 |
+| `review-sql` | 11 | 11 |
 | `review-ts` | 9 | 9 |
-| **Total** | **74** | **74** |
+| **Total** | **85** | **85** |
 <!-- END GENERATED RULE COVERAGE -->
 
 ## Test evidence

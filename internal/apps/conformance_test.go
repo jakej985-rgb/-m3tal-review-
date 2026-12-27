@@ -86,6 +86,13 @@ func TestLanguageAppsConformance(t *testing.T) {
 			cleanFile:    protocol.File{Path: "lib/ok.dart", Status: "added", Content: "int ok(int x) => x + 1;\n"},
 			badFile:      protocol.File{Path: "lib/bad.dart", Status: "added", Content: "final u = 'http://example.com';\n"},
 		},
+		{
+			name:         "review-sql",
+			pkg:          "../../cmd/m3tal-review-sql",
+			manifestPath: "../../internal/apps/sql/review-app.json",
+			cleanFile:    protocol.File{Path: "supabase/migrations/01_ok.sql", Status: "added", Content: "CREATE TABLE public.items (id uuid PRIMARY KEY);\nALTER TABLE public.items ENABLE ROW LEVEL SECURITY;\n"},
+			badFile:      protocol.File{Path: "supabase/migrations/01_bad.sql", Status: "added", Content: "CREATE TABLE public.items (id uuid PRIMARY KEY);\n"},
+		},
 	}
 
 	for _, tc := range cases {

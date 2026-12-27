@@ -19,6 +19,7 @@ import (
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/repo"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/rust"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/shell"
+	"github.com/jakej985-rgb/m3tal-review/internal/apps/sql"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/ts"
 	"github.com/jakej985-rgb/m3tal-review/protocol"
 )
@@ -45,6 +46,7 @@ var rulePrefixByApp = map[string]string{
 	"review-cpp":    "cpp",
 	"review-jvm":    "jvm",
 	"review-dart":   "dart",
+	"review-sql":    "sql",
 }
 
 type ruleFixtureFile struct {
@@ -191,6 +193,7 @@ func ruleFixtureRunners() map[string]func(protocol.Input) protocol.Output {
 		"review-cpp":    cpp.App{}.Run,
 		"review-jvm":    jvm.App{}.Run,
 		"review-dart":   dart.App{}.Run,
+		"review-sql":    sql.App{}.Run,
 	}
 }
 
@@ -306,6 +309,8 @@ func fixtureTargetPath(suffix string) (string, string) {
 		return ".github/workflows/fixture.yml", ""
 	case "workflow.yaml":
 		return ".github/workflows/fixture.yaml", ""
+	case "migration.sql":
+		return "supabase/migrations/fixture.sql", ""
 	case "env":
 		return ".env", ""
 	case "package.json":

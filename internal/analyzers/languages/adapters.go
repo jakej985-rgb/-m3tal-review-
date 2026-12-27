@@ -12,6 +12,7 @@ import (
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/python"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/rust"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/shell"
+	"github.com/jakej985-rgb/m3tal-review/internal/apps/sql"
 	"github.com/jakej985-rgb/m3tal-review/internal/apps/ts"
 	"github.com/jakej985-rgb/m3tal-review/internal/planning"
 	"github.com/jakej985-rgb/m3tal-review/internal/review"
@@ -130,5 +131,6 @@ func RegisterAll(reg *analyzers.Registry) {
 	reg.Register(protocolAdapter{meta: planning.MustDefaultAnalyzer("lang-rust"), run: (rust.App{}).Run})
 	reg.Register(protocolAdapter{meta: planning.MustDefaultAnalyzer("lang-java"), run: (jvm.App{}).Run})
 	reg.Register(protocolAdapter{meta: planning.MustDefaultAnalyzer("lang-shell"), run: (shell.App{}).Run})
+	reg.Register(protocolAdapter{meta: planning.MustDefaultAnalyzer("lang-sql"), run: (sql.App{}).Run})
 	reg.Register(protocolAdapter{meta: planning.MustDefaultAnalyzer("lang-cpp"), run: (cpp.App{}).Run})
 }

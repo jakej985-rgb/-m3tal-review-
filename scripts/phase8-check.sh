@@ -16,9 +16,9 @@ go test -count=1 -run 'TestRuleFixtures$|TestRuleFixtureCoverage$|TestRuleFixtur
 echo "== Phase 8: differential parity =="
 go test -count=1 -run 'TestDifferentialParity' ./internal/apps
 
-echo "== Phase 8: build the nine app commands =="
+echo "== Phase 8: build the ten app commands =="
 go build ./cmd/m3tal-review-cpp ./cmd/m3tal-review-dart ./cmd/m3tal-review-go \
   ./cmd/m3tal-review-jvm ./cmd/m3tal-review-python ./cmd/m3tal-review-repo \
-  ./cmd/m3tal-review-rust ./cmd/m3tal-review-shell ./cmd/m3tal-review-ts
+  ./cmd/m3tal-review-rust ./cmd/m3tal-review-shell ./cmd/m3tal-review-sql ./cmd/m3tal-review-ts
 
 echo "phase8-check: ok"
